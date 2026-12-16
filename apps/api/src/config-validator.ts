@@ -12,8 +12,20 @@ export function validateEscrowConfig(config: {
   tokenXlmContractId?: string;
   explorerTxUrlTemplate?: string;
   githubCommandsEnabled?: boolean;
+  nodeEnv?: string;
+  apiPublicUrl?: string;
+  webPublicUrl?: string;
 }): ConfigValidationResult {
   const errors: string[] = [];
+
+  if (config.nodeEnv === 'production') {
+    if (config.apiPublicUrl && !config.apiPublicUrl.startsWith('https://')) {
+      errors.push('API_PUBLIC_URL must use https:// in production');
+    }
+    if (config.webPublicUrl && !config.webPublicUrl.startsWith('https://')) {
+      errors.push('WEB_PUBLIC_URL must use https:// in production');
+    }
+  }
 
   if (config.githubCommandsEnabled) {
     if (!config.tokenUsdcContractId || !CONTRACT_ID_REGEX.test(config.tokenUsdcContractId)) {

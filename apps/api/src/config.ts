@@ -72,7 +72,10 @@ const schema = z.object({
   AI_MODEL: z.string().default('claude-sonnet-5-5'),
   AI_MAX_REVIEWS_PER_PR_PER_DAY: z.coerce.number().int().min(1).default(5),
   AI_MAX_REVIEWS_PER_REPO_PER_DAY: z.coerce.number().int().min(1).default(50),
-  EXPLORER_TX_URL_TEMPLATE: z.string().default('https://stellar.expert/explorer/testnet/tx/{hash}'),
+  EXPLORER_TX_URL_TEMPLATE: z.string().default('https://stellar.expert/explorer/testnet/tx/{hash}').refine(
+    (v) => v.includes('{hash}'),
+    { message: 'EXPLORER_TX_URL_TEMPLATE must contain the {hash} placeholder' }
+  ),
   RELAYER_SECRET: z.string().regex(/^S[A-Z2-7]{55}$/).optional(),
   RELAYER_MIN_XLM_ALERT: z.coerce.number().default(50),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
@@ -92,6 +95,22 @@ const schema = z.object({
 }, { message: 'set all five GitHub App variables (APP_ID, APP_SLUG, APP_PRIVATE_KEY, CLIENT_ID, CLIENT_SECRET) or none', path: ['GITHUB_APP_ID'] }).refine((c) => !(c.STELLAR_NETWORK === 'mainnet' && c.RELAYER_SECRET), {
   message: 'RELAYER_SECRET must not be used on mainnet; use a KMS-backed signer',
   path: ['RELAYER_SECRET'],
+}).superRefine((c, ctx) => {
+  if (c.NODE_ENV !== 'production') return;
+  if (new URL(c.API_PUBLIC_URL).protocol !== 'https:') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['API_PUBLIC_URL'],
+      message: 'API_PUBLIC_URL must use https:// in production',
+    });
+  }
+  if (new URL(c.WEB_PUBLIC_URL).protocol !== 'https:') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['WEB_PUBLIC_URL'],
+      message: 'WEB_PUBLIC_URL must use https:// in production',
+    });
+  }
 });
 
 export type Config = z.infer<typeof schema>;
