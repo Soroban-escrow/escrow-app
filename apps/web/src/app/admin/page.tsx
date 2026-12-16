@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { errorText } from '@/lib/errors';
 import { connect, signTx, WalletUxError } from '@/lib/wallet';
 import { money, formatAddress, type TokenInfo } from '@/lib/api';
+import { loadAdminSections, SectionError } from './admin-load';
 
 interface Dispute { id: string; status: string; reason: string; createdAt: string; overdue: boolean; resolutionNote: string | null; bounty: { id: string; issueTitle: string; amount: string; token: string; maintainer: string; repo: { fullName: string }; prs: { number: number; authorLogin: string; reviews: { verdict: string; score: number }[] }[] } }
 interface Payout { id: string; bountyId: string; prNumber: number; lastError: string | null; txHash: string | null }
@@ -14,15 +15,22 @@ export default function Admin() {
   const [disputes, setDisputes] = useState<Dispute[]>([]);
   const [payouts, setPayouts] = useState<Payout[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
+  const [disputesError, setDisputesError] = useState<string | null>(null);
+  const [payoutsError, setPayoutsError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [form, setForm] = useState<Record<string, { winner: string; bps: string; note: string }>>({});
 
   const load = useCallback(async () => {
-    const j = (u: string) => fetch(`/api${u}`).then((r) => (r.ok ? r.json() : null));
-    const [d, p, s, config] = await Promise.all([j('/admin/disputes'), j('/admin/payouts?status=FAILED'), j('/admin/status'), j('/config')]);
-    setDisputes(d ?? []); setPayouts(p ?? []); setStatus(s);
-    setTokens(config?.tokens ?? []);
+    const res = await loadAdminSections<Dispute[], Payout[], Status>();
+    if (res.disputes.ok) { setDisputes(res.disputes.data); setDisputesError(null); }
+    else { setDisputes([]); setDisputesError(res.disputes.error); }
+    if (res.payouts.ok) { setPayouts(res.payouts.data); setPayoutsError(null); }
+    else { setPayouts([]); setPayoutsError(res.payouts.error); }
+    if (res.status.ok) { setStatus(res.status.data); setStatusError(null); }
+    else { setStatus(null); setStatusError(res.status.error); }
+    setTokens(res.tokens);
   }, []);
   useEffect(() => { fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then((m) => { setMe(m); if (m?.isAdmin) void load(); }, () => setMe(null)); }, [load]);
 
@@ -72,10 +80,12 @@ export default function Admin() {
   return (
     <>
       <h1>Admin</h1>
-      {status && <p className="muted">Indexer ledger {status.indexerLedger ?? 'n/a'} · {status.openDisputes} open disputes · {status.failedPayouts} failed payouts · {status.waitingPayouts} waiting</p>}
+      {statusError
+        ? <SectionError message={statusError} onRetry={() => void load()} />
+        : status && <p className="muted">Indexer ledger {status.indexerLedger ?? 'n/a'} · {status.openDisputes} open disputes · {status.failedPayouts} failed payouts · {status.waitingPayouts} waiting</p>}
       {msg && <p role="status" className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
       <h2>Disputes (oldest first)</h2>
-      {disputes.length === 0 ? <p className="muted">No open disputes.</p> : disputes.map((d) => (
+      {disputesError ? <SectionError message={disputesError} onRetry={() => void load()} /> : disputes.length === 0 ? <p className="muted">No open disputes.</p> : disputes.map((d) => (
         <div key={d.id} className="card" style={d.overdue ? { borderColor: 'var(--warn)' } : undefined}>
           <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ' · over 36 h' : ''}</span></div>
           <p className="muted">{money(d.bounty.amount, d.bounty.token, tokens)} · maintainer <code data-address={d.bounty.maintainer} title={d.bounty.maintainer}>{formatAddress(d.bounty.maintainer).display}</code></p>
@@ -93,7 +103,7 @@ export default function Admin() {
         </div>
       ))}
       <h2>Failed payouts</h2>
-      {payouts.length === 0 ? <p className="muted">None.</p> : payouts.map((p) => (
+      {payoutsError ? <SectionError message={payoutsError} onRetry={() => void load()} /> : payouts.length === 0 ? <p className="muted">None.</p> : payouts.map((p) => (
         <div key={p.id} className="card"><div className="row"><span>Bounty {p.bountyId} · PR #{p.prNumber}</span>{!p.txHash ? <button onClick={() => retry(p)}>Retry</button> : <span className="muted">tx submitted: verify on chain</span>}</div><div className="muted">{p.lastError}</div></div>
       ))}
     </>
