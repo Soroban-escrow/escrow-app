@@ -1,11 +1,12 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { checkWalletBalances, type WalletReadiness } from '@skillescrow/shared/src/readiness';
+import { type WalletReadiness } from '@skillescrow/shared/src/readiness';
 import { errorText } from '@/lib/errors';
 import { connect, signLinkMessage, signTx, WalletUxError } from '@/lib/wallet';
 import { explorerTx, formatAddress, money, refundWindow, type TokenInfo } from '@/lib/api';
 import { CopyButton } from '@/components/CopyButton';
 import { ConfirmDialog } from './confirm-dialog';
+import { startWalletReadinessLookup } from './readiness-lookup';
 
 interface Funded {
   id: string; issueTitle: string; amount: string; token: string; status: string;
@@ -22,6 +23,7 @@ export default function Account() {
   const [busy, setBusy] = useState(false);
   const [funded, setFunded] = useState<Funded[]>([]);
   const [readiness, setReadiness] = useState<WalletReadiness | null>(null);
+  const [readinessLoading, setReadinessLoading] = useState(false);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [earnings, setEarnings] = useState<Earning[]>([]);
   const [submitted, setSubmitted] = useState<string | null>(null);
@@ -37,18 +39,19 @@ export default function Account() {
   useEffect(() => {
     if (!me?.wallet) {
       setReadiness(null);
+      setReadinessLoading(false);
       return;
     }
-    const horizonUrl = PASSPHRASE.includes('Test') ? 'https://horizon-testnet.stellar.org' : 'https://horizon.stellar.org';
-    fetch(`${horizonUrl}/accounts/${me.wallet}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((acc) => {
-        const res = checkWalletBalances(acc?.balances, 'USDC');
+    return startWalletReadinessLookup(me.wallet, PASSPHRASE, {
+      onStart: () => {
+        setReadiness(null);
+        setReadinessLoading(true);
+      },
+      onResult: (res) => {
         setReadiness(res);
-      })
-      .catch(() => {
-        setReadiness(checkWalletBalances(undefined, 'USDC'));
-      });
+        setReadinessLoading(false);
+      },
+    });
   }, [me?.wallet]);
 
   const closeConfirm = useCallback(() => setConfirm(null), []);
@@ -119,7 +122,10 @@ export default function Account() {
       {me.wallet ? (
         <>
           <p>Linked: <code data-address={me.wallet} title={me.wallet}>{formatAddress(me.wallet).display}</code><CopyButton value={me.wallet} label="wallet address" /></p>
-          {readiness && (
+          {readinessLoading && (
+            <p className="muted small" role="status">Checking payout readiness…</p>
+          )}
+          {!readinessLoading && readiness && (
             <div className={`panel ${readiness.ready ? 'ok-panel' : 'warn-panel'}`} style={{ marginBottom: '1rem' }}>
               <p style={{ margin: 0 }}>
                 <strong>Payout Readiness: </strong>
