@@ -6,6 +6,7 @@ import { CopyButton } from '@/components/CopyButton';
 import { WalletReminder } from '@/components/WalletReminder';
 import { Deadline } from './deadline';
 import DisputeRequest from './DisputeRequest';
+import { buildBountyMetadata } from './metadata';
 
 interface CriterionReview { criterion: string; status: 'met' | 'partial' | 'not_met' | 'unclear'; evidence: string; derived?: boolean }
 interface Review { verdict: string; score: number; flags: string[]; criteria?: CriterionReview[]; summary?: string }
@@ -32,15 +33,7 @@ const NOTICE: Record<string, string> = {
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
-  const b = await apiGet<Pick<Detail, 'issueTitle' | 'issueNumber' | 'repo' | 'amount' | 'token'>>(`/bounties/${encodeURIComponent(id)}`);
-  if (!b) return { title: 'Bounty not found · SkillEscrow' };
-  const title = b.issueTitle || `Issue #${b.issueNumber}`;
-  return {
-    title: `${title} · SkillEscrow`,
-    description: `${b.repo.fullName} · ${money(b.amount, b.token)} bounty on Stellar.`,
-    openGraph: { title, description: `${b.repo.fullName} bounty on Stellar.`, type: 'article', images: [`/b/${encodeURIComponent(id)}/opengraph-image`] },
-    twitter: { card: 'summary_large_image', title, description: `${b.repo.fullName} bounty on Stellar.` },
-  };
+  return buildBountyMetadata(id);
 }
 
 /** How far along the funded → paid path this bounty is: steps done, and which one is current. */
