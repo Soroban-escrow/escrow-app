@@ -99,7 +99,12 @@ describe('parseCommand', () => {
     ['/bounty 50 USDC 0d', { kind: 'error', message: 'Duration must be at least 1 day.' }],
     ['/bounty 50 USDC 14d extra', { kind: 'error', message: 'Unrecognised "extra". Usage: /bounty <amount> [USDC|XLM] [<days>d]' }],
     ['/bounty 50 USDC 🚀', { kind: 'error', message: 'Unrecognised "🚀". Usage: /bounty <amount> [USDC|XLM] [<days>d]' }],
-    ['/bounty 1.00000001', { kind: 'error', message: 'Invalid amount "1.00000001".' }],
+    ['/bounty 1.00000001', { kind: 'error', message: 'Amount "1.00000001" has too many decimal places (maximum 7).' }],
+    ['/bounty 0.00000001 USDC', { kind: 'error', message: 'Amount "0.00000001" has too many decimal places (maximum 7).' }],
+    ['/bounty 12.5 USDC', { kind: 'fund', amount: 125000000n, token: 'USDC', days: 14 }],
+    ['/bounty .5 USDC', { kind: 'error', message: 'Invalid amount ".5".' }],
+    ['/bounty 5. USDC', { kind: 'error', message: 'Invalid amount "5.".' }],
+    ['/bounty 1e3 USDC', { kind: 'error', message: 'Invalid amount "1e3".' }],
     ['/bounty +5', { kind: 'error', message: 'Invalid amount "+5".' }],
     ['/bounty -5', { kind: 'error', message: 'Invalid amount "-5".' }],
   ])('handles edge case %#', (input, expected) => {
@@ -137,6 +142,8 @@ describe('command metadata (#135)', () => {
       expect(help).toContain(AUDIENCE_LABEL[c.audience]);
     }
     expect(help).toContain('`/bounty review`');
+    expect(help).toContain('up to 7 decimal places');
+    expect(help).toContain('`12.5`');
   });
 
   it('escapes pipes in table cells so Markdown columns stay aligned', () => {

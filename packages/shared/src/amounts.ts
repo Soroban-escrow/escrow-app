@@ -1,11 +1,21 @@
 export const TOKEN_DECIMALS = 7;
 
+export class TooManyDecimalsError extends Error {
+  constructor(
+    public readonly input: string,
+    public readonly maxDecimals: number
+  ) {
+    super(`too many decimals: ${input} (max ${maxDecimals})`);
+    this.name = 'TooManyDecimalsError';
+  }
+}
+
 /** "50.5" -> 505000000n. Rejects anything that is not an exact non-negative decimal. */
 export function toBaseUnits(s: string, decimals = TOKEN_DECIMALS): bigint {
   const m = /^(\d+)(?:\.(\d+))?$/.exec(s.trim());
   if (!m) throw new Error(`invalid amount: ${s}`);
   const frac = m[2] ?? '';
-  if (frac.length > decimals) throw new Error(`too many decimals: ${s}`);
+  if (frac.length > decimals) throw new TooManyDecimalsError(s, decimals);
   return BigInt(m[1]! + frac.padEnd(decimals, '0'));
 }
 
