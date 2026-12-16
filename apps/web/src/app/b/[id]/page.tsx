@@ -6,14 +6,15 @@ import { CopyButton } from '@/components/CopyButton';
 import { WalletReminder } from '@/components/WalletReminder';
 import { Deadline } from './deadline';
 import DisputeRequest from './DisputeRequest';
+import { ReviewFreshness } from './review-meta';
 
 interface CriterionReview { criterion: string; status: 'met' | 'partial' | 'not_met' | 'unclear'; evidence: string; derived?: boolean }
-interface Review { verdict: string; score: number; flags: string[]; criteria?: CriterionReview[]; summary?: string }
+interface Review { verdict: string; score: number; flags: string[]; createdAt?: string; headSha?: string; criteria?: CriterionReview[]; summary?: string }
 interface Detail {
   id: string; issueNumber: number; issueTitle: string; issueUrl: string; amount: string; token: string; status: string;
   deadline: string; maintainer: string; criteria: string[]; relayerAllowed: boolean; feeBps: number; repo: { fullName: string };
   fundTx: string; closeTx: string | null;
-  prs: { id: string; number: number; authorLogin: string; state: string; reviews: Review[] }[];
+  prs: { id: string; number: number; authorLogin: string; state: string; headSha?: string; reviews: Review[] }[];
   payouts: { status: string; prNumber: number; txHash: string | null }[];
 }
 
@@ -140,6 +141,7 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
                   <span>
                     <span className="pr-title">#{p.number} by {p.authorLogin}</span>
                     <span className="muted small"> · Rank {i + 1} of {prs.length} · {p.state}</span>
+                    {r && <ReviewFreshness createdAt={r.createdAt} reviewHeadSha={r.headSha} prHeadSha={p.headSha} />}
                   </span>
                   <span className={`verdict ${r?.verdict ?? ''}`}>{r ? `${VERDICT[r.verdict] ?? r.verdict} (${r.score})` : 'Not reviewed yet'}</span>
                   {r && <span className="score" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, r.score))}%` }} /></span>}
