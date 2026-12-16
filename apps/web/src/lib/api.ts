@@ -58,8 +58,38 @@ export function daysLeft(deadline: string, now = Date.now()): string {
   return d >= 1 ? `${d}d left` : `${Math.max(1, Math.floor(ms / 36e5))}h left`;
 }
 
+const TESTNET_EXPLORER_TX_URL_TEMPLATE = 'https://stellar.expert/explorer/testnet/tx/{hash}';
+const MAINNET_EXPLORER_TX_URL_TEMPLATE = 'https://stellar.expert/explorer/public/tx/{hash}';
+const MAINNET_NETWORK_PASSPHRASE = 'Public Global Stellar Network ; September 2015';
+
+export type StellarNetwork = 'mainnet' | 'testnet';
+
+/** The Stellar network this build targets, from the same env the pages read. */
+export function stellarNetwork(): StellarNetwork {
+  const network = process.env.NEXT_PUBLIC_STELLAR_NETWORK?.trim().toLowerCase();
+  if (network === 'mainnet' || network === 'public') return 'mainnet';
+  if (network === 'testnet' || network === 'test') return 'testnet';
+  return process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE === MAINNET_NETWORK_PASSPHRASE ? 'mainnet' : 'testnet';
+}
+
+/** Default explorer template for the configured network when no override is set. */
+export function explorerTxTemplate(): string {
+  return stellarNetwork() === 'mainnet' ? MAINNET_EXPLORER_TX_URL_TEMPLATE : TESTNET_EXPLORER_TX_URL_TEMPLATE;
+}
+
 export const explorerTx = (hash: string) =>
-  (process.env.NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE ?? 'https://stellar.expert/explorer/testnet/tx/{hash}').replace('{hash}', encodeURIComponent(hash));
+  (process.env.NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE ?? explorerTxTemplate()).replace('{hash}', encodeURIComponent(hash));
+
+/** A mainnet build still pointing transaction links at the testnet explorer. */
+export function explorerTxTemplateWarning(): string | null {
+  if (stellarNetwork() !== 'mainnet') return null;
+  const template = process.env.NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE;
+  if (!template || !template.includes('/explorer/testnet')) return null;
+  return (
+    `[skillescrow] NEXT_PUBLIC_STELLAR_NETWORK is mainnet but NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE points at the testnet explorer (${template}); ` +
+    `transaction links will open testnet. Set it to ${MAINNET_EXPLORER_TX_URL_TEMPLATE}.`
+  );
+}
 
 /** Share of the bounty's lifetime still remaining, 0..1 (drives the deadline bar). */
 export function timeLeftFraction(createdAt: string, deadline: string, now = Date.now()): number {

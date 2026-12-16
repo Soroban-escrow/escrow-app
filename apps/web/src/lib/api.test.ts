@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { daysLeft, explorerTx, money, plural, refundWindow, symbolFor, timeLeftFraction, totals, type TokenInfo } from './api';
+import { daysLeft, explorerTx, explorerTxTemplateWarning, money, plural, refundWindow, symbolFor, timeLeftFraction, totals, type TokenInfo } from './api';
 
 const tokens: TokenInfo[] = [
   { address: 'T6', symbol: 'USD6', decimals: 6 },
@@ -110,6 +110,42 @@ describe('explorerTx', () => {
   it('honours a configured template', () => {
     vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', 'https://explorer.example/tx/{hash}');
     expect(explorerTx('abc123')).toBe('https://explorer.example/tx/abc123');
+  });
+
+  it('derives the mainnet explorer template from the configured network', () => {
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'mainnet');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/public/tx/abc123');
+  });
+
+  it('derives mainnet from the passphrase when no network name is configured', () => {
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', '');
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE', 'Public Global Stellar Network ; September 2015');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/public/tx/abc123');
+  });
+
+  it('keeps an explicit template override on mainnet', () => {
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'mainnet');
+    vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', 'https://explorer.example/tx/{hash}');
+    expect(explorerTx('abc123')).toBe('https://explorer.example/tx/abc123');
+  });
+
+  it('warns when mainnet is built with the testnet explorer template', () => {
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'mainnet');
+    vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', 'https://stellar.expert/explorer/testnet/tx/{hash}');
+    expect(explorerTxTemplateWarning()).toMatch(/mainnet/i);
+    expect(explorerTxTemplateWarning()).toMatch(/testnet explorer/i);
+  });
+
+  it('does not warn when mainnet uses the derived or a custom template', () => {
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'mainnet');
+    expect(explorerTxTemplateWarning()).toBeNull();
+    vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', 'https://explorer.example/tx/{hash}');
+    expect(explorerTxTemplateWarning()).toBeNull();
+  });
+
+  it('does not warn on testnet', () => {
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'testnet');
+    expect(explorerTxTemplateWarning()).toBeNull();
   });
 });
 
