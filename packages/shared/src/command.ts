@@ -1,4 +1,4 @@
-import { toBaseUnits } from './amounts.js';
+import { TOKEN_DECIMALS, TooManyDecimalsError, toBaseUnits } from './amounts.js';
 import { DEFAULT_DAYS } from './command-help.js';
 
 export type Command =
@@ -28,7 +28,13 @@ export function parseCommand(body: string): Command | null {
   let amount: bigint;
   try {
     amount = toBaseUnits(rest[0]!);
-  } catch {
+  } catch (err) {
+    if (err instanceof TooManyDecimalsError) {
+      return {
+        kind: 'error',
+        message: `Amount "${rest[0]}" has too many decimal places (maximum ${TOKEN_DECIMALS}).`,
+      };
+    }
     return { kind: 'error', message: `Invalid amount "${rest[0]}".` };
   }
   if (amount <= 0n) return { kind: 'error', message: 'Amount must be greater than zero.' };

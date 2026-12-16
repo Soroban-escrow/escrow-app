@@ -88,6 +88,7 @@ export function formatCommandHelp(commands: readonly CommandInfo[] = COMMANDS): 
       const example = c.example === c.syntax ? '' : ` Example: \`${c.example}\`.`;
       return `- \`${c.syntax}\`: ${c.description}${example} Who: ${AUDIENCE_LABEL[c.audience]}, on ${WHERE_LABEL[c.where]}.`;
     }),
+    'Amounts accept whole numbers or decimals with up to 7 decimal places (for example `50` or `12.5`; forms like `.5`, `5.`, or `1e3` are not accepted).',
   ].join('\n');
 }
 
