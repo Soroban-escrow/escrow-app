@@ -75,6 +75,10 @@ export async function buildServer(cfg: Config, store: DeliveryStore, api?: ApiDe
     }
     const deliveryLog = req.log.child({ deliveryId: id, githubEvent: event });
     deliveryLog.info('webhook delivery received');
+    if (event === 'ping') {
+      deliveryLog.info('webhook ping acknowledged');
+      return reply.code(200).send({ ok: true, pong: true });
+    }
     let payload: unknown;
     try {
       payload = JSON.parse(raw.toString('utf8'));
