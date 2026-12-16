@@ -3,6 +3,7 @@ import { Geist, Geist_Mono, Instrument_Serif } from 'next/font/google';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import './globals.css';
+import { explorerTxTemplateWarning, stellarNetwork } from '@/lib/api';
 
 const sans = Geist({ subsets: ['latin'], variable: '--font-sans', display: 'swap' });
 const mono = Geist_Mono({ subsets: ['latin'], variable: '--font-mono', display: 'swap' });
@@ -24,7 +25,9 @@ export const viewport: Viewport = {
   themeColor: [{ media: '(prefers-color-scheme: light)', color: '#f6f5f1' }, { media: '(prefers-color-scheme: dark)', color: '#0e0e0d' }],
 };
 
-const NETWORK = process.env.NEXT_PUBLIC_STELLAR_NETWORK ?? 'testnet';
+const NETWORK = stellarNetwork();
+const EXPLORER_TEMPLATE_WARNING = explorerTxTemplateWarning();
+if (EXPLORER_TEMPLATE_WARNING) console.warn(EXPLORER_TEMPLATE_WARNING);
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
