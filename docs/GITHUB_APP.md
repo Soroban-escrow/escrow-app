@@ -15,6 +15,6 @@ The staging app `skillescrow-staging` is registered and verified (authenticates,
 
 ## Operating it
 - **Missed webhooks** (downtime, install before the API ran): `pnpm --filter @skillescrow/api sync:installations` re-reads installations and repositories from GitHub.
-- **What the bot does:** answers `/bounty` (write access required), posts the bounty card once and edits it in place, sets the `bounty: <amount>` label, comments "Paid X to @login" on the PR when a release is indexed, and posts refund reminders 48 h before and when the window opens.
+- **What the bot does:** answers `/bounty` (write access required), posts the bounty card once and edits it in place, sets the `bounty: <amount>` label, comments "Paid X to @login" on the PR when a release is indexed, and posts refund reminders 48 h before and when the window opens. Only `issue_comment` events with `action: created` trigger commands; `edited` and `deleted` comment events are ignored so editing a comment never triggers `/bounty` twice.
 - **Review comments** (needs `ANTHROPIC_API_KEY`): one advisory comment per PR, edited on new pushes after a 5 minute quiet period; `/bounty review` on a PR forces a re-review.
 - **Rotating secrets:** generate a new client secret/private key in the app settings, update `.env`, restart API and worker. Changing the webhook secret needs the same value in GitHub and `.env`.

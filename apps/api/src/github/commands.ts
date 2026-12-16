@@ -24,6 +24,7 @@ export interface CommandDeps {
 }
 
 export interface IssueCommentPayload {
+  action?: string;
   installation?: { id: number };
   repository: { id: number; full_name: string };
   issue: { number: number; state: string; pull_request?: unknown };
@@ -36,6 +37,7 @@ const HELP = formatCommandHelp();
 
 /** Returns a short outcome string for logs/tests. Never throws on user error, only on infrastructure failure. */
 export async function handleIssueComment(d: CommandDeps, p: IssueCommentPayload): Promise<string> {
+  if (p.action !== undefined && p.action !== 'created') return 'ignored:action';
   if (p.comment.user.type === 'Bot') return 'ignored:bot';
   // a repo removed from the installation (or never installed) must not accept commands
   const repoRow = await d.db.repo.findUnique({ where: { id: BigInt(p.repository.id) }, select: { active: true } });
