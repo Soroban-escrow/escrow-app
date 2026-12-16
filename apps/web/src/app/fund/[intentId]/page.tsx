@@ -3,6 +3,7 @@ import { use, useCallback, useEffect, useState } from 'react';
 import { errorText } from '@/lib/errors';
 import { explorerTx, money, type TokenInfo } from '@/lib/api';
 import { connect, signTx, WalletUxError } from '@/lib/wallet';
+import { fetchIntent, IntentLoadError, type IntentLoadResult } from './intent-load';
 
 interface Intent { state: 'open' | 'expired' | 'used'; repo: string | null; issueNumber: number; token: string; amount: string; durationDays: number; bountyId: string | null }
 interface Config { feeBps: number | null; tokens: TokenInfo[] }
@@ -10,7 +11,7 @@ const PASSPHRASE = process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE ?? 'Test S
 
 export default function Fund({ params }: { params: Promise<{ intentId: string }> }) {
   const { intentId } = use(params);
-  const [intent, setIntent] = useState<Intent | null | undefined>(undefined);
+  const [intentState, setIntentState] = useState<IntentLoadResult<Intent> | undefined>(undefined);
   const [csrf, setCsrf] = useState<string | null>(null);
   const [auto, setAuto] = useState(true);
   const [step, setStep] = useState<'idle' | 'signing' | 'waiting'>('idle');
@@ -20,8 +21,8 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
   const [txHash, setTxHash] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const r = await fetch(`/api/intents/${encodeURIComponent(intentId)}`);
-    setIntent(r.ok ? ((await r.json()) as Intent) : null);
+    setIntentState(undefined);
+    setIntentState(await fetchIntent<Intent>(intentId));
   }, [intentId]);
 
   useEffect(() => {
@@ -63,8 +64,10 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
     }
   }
 
-  if (intent === undefined) return <p className="muted">Loading…</p>;
-  if (intent === null) return <><h1>Funding link not found</h1><p className="muted">Check the link, or comment <code>/bounty</code> on the issue again.</p></>;
+  if (intentState === undefined) return <p className="muted">Loading…</p>;
+  if (intentState.kind === 'not_found') return <><h1>Funding link not found</h1><p className="muted">Check the link, or comment <code>/bounty</code> on the issue again.</p></>;
+  if (intentState.kind === 'error') return <IntentLoadError message={intentState.message} onRetry={() => void load()} />;
+  const intent = intentState.data;
   const amount = money(intent.amount, intent.token, tokens);
   return (
     <>
