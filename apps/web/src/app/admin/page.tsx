@@ -3,10 +3,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { errorText } from '@/lib/errors';
 import { connect, signTx, WalletUxError } from '@/lib/wallet';
 import { money, formatAddress, type TokenInfo } from '@/lib/api';
+import { formatDisputeBadge } from './dispute-badge';
 
-interface Dispute { id: string; status: string; reason: string; createdAt: string; overdue: boolean; resolutionNote: string | null; bounty: { id: string; issueTitle: string; amount: string; token: string; maintainer: string; repo: { fullName: string }; prs: { number: number; authorLogin: string; reviews: { verdict: string; score: number }[] }[] } }
+interface Dispute { id: string; status: string; reason: string; createdAt: string; overdue: boolean; reviewHours?: number; resolutionNote: string | null; bounty: { id: string; issueTitle: string; amount: string; token: string; maintainer: string; repo: { fullName: string }; prs: { number: number; authorLogin: string; reviews: { verdict: string; score: number }[] }[] } }
 interface Payout { id: string; bountyId: string; prNumber: number; lastError: string | null; txHash: string | null }
-interface Status { indexerLedger: number | null; failedPayouts: number; waitingPayouts: number; openDisputes: number }
+interface Status { indexerLedger: number | null; failedPayouts: number; waitingPayouts: number; openDisputes: number; disputeReviewHours?: number }
 const PASSPHRASE = process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE ?? 'Test SDF Network ; September 2015';
 
 export default function Admin() {
@@ -77,7 +78,7 @@ export default function Admin() {
       <h2>Disputes (oldest first)</h2>
       {disputes.length === 0 ? <p className="muted">No open disputes.</p> : disputes.map((d) => (
         <div key={d.id} className="card" style={d.overdue ? { borderColor: 'var(--warn)' } : undefined}>
-          <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ' · over 36 h' : ''}</span></div>
+          <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{formatDisputeBadge(d.status, d.overdue, d.reviewHours ?? status?.disputeReviewHours)}</span></div>
           <p className="muted">{money(d.bounty.amount, d.bounty.token, tokens)} · maintainer <code data-address={d.bounty.maintainer} title={d.bounty.maintainer}>{formatAddress(d.bounty.maintainer).display}</code></p>
           <p>Reason: {d.reason}</p>
           <p className="muted">PRs: {d.bounty.prs.map((p) => `#${p.number} ${p.authorLogin}${p.reviews[0] ? ` (AI: ${p.reviews[0].verdict} ${p.reviews[0].score})` : ''}`).join(', ') || 'none'}</p>
