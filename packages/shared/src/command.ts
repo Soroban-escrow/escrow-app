@@ -1,6 +1,8 @@
 import { toBaseUnits } from './amounts.js';
 import { DEFAULT_DAYS } from './command-help.js';
 
+export const SUPPORTED_TOKENS = ['USDC', 'XLM'] as const;
+
 export type Command =
   | { kind: 'fund'; amount: bigint; token: 'USDC' | 'XLM'; days: number }
   | { kind: 'dispute'; reason: string }
@@ -13,7 +15,7 @@ export type Command =
 export { DEFAULT_DAYS };
 
 /** Parses the FIRST line of an issue comment. Returns null if it is not a /bounty command. */
-export function parseCommand(body: string): Command | null {
+export function parseCommand(body: string, supportedTokens: readonly string[] = SUPPORTED_TOKENS): Command | null {
   const first = body.replace(/^\s+/, '').split(/\r?\n/, 1)[0] ?? '';
   const parts = first.trim().split(/\s+/);
   if ((parts[0] ?? '').toLowerCase() !== '/bounty') return null;
@@ -32,14 +34,27 @@ export function parseCommand(body: string): Command | null {
     return { kind: 'error', message: `Invalid amount "${rest[0]}".` };
   }
   if (amount <= 0n) return { kind: 'error', message: 'Amount must be greater than zero.' };
-  let token: 'USDC' | 'XLM' = 'USDC';
+  const allowedList = (supportedTokens.length > 0 ? supportedTokens : SUPPORTED_TOKENS).map((t) => t.toUpperCase());
+  const allowedSet = new Set(allowedList);
+  let token: 'USDC' | 'XLM' = (allowedList[0] as 'USDC' | 'XLM') ?? 'USDC';
+  let tokenSpecified = false;
   let days = DEFAULT_DAYS;
   for (const p of rest.slice(1)) {
     const up = p.toUpperCase();
     const d = /^(\d{1,3})D$/.exec(up);
-    if (up === 'USDC' || up === 'XLM') token = up;
-    else if (d) days = Number(d[1]);
-    else return { kind: 'error', message: `Unrecognised "${p}". Usage: /bounty <amount> [USDC|XLM] [<days>d]` };
+    if (allowedSet.has(up)) {
+      token = up as 'USDC' | 'XLM';
+      tokenSpecified = true;
+    } else if (d) {
+      days = Number(d[1]);
+    } else if (!tokenSpecified && /^[A-Z][A-Z0-9]{1,11}$/.test(up)) {
+      return {
+        kind: 'error',
+        message: `Unsupported token "${p}". Supported tokens: ${allowedList.join(', ')}.`,
+      };
+    } else {
+      return { kind: 'error', message: `Unrecognised "${p}". Usage: /bounty <amount> [${allowedList.join('|')}] [<days>d]` };
+    }
   }
   if (days < 1) return { kind: 'error', message: 'Duration must be at least 1 day.' };
   return { kind: 'fund', amount, token, days };

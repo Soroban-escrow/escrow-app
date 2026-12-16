@@ -40,7 +40,11 @@ export async function handleIssueComment(d: CommandDeps, p: IssueCommentPayload)
   // a repo removed from the installation (or never installed) must not accept commands
   const repoRow = await d.db.repo.findUnique({ where: { id: BigInt(p.repository.id) }, select: { active: true } });
   if (!repoRow?.active) return 'ignored:inactive-repo';
-  const cmd = parseCommand(p.comment.body);
+  const configuredTokens = Object.entries(d.tokens)
+    .filter(([, cfg]) => Boolean(cfg?.address))
+    .map(([symbol]) => symbol);
+  const supportedTokens = configuredTokens.length > 0 ? configuredTokens : Object.keys(d.tokens);
+  const cmd = parseCommand(p.comment.body, supportedTokens);
   if (!cmd) return 'ignored:not-a-command';
   const inst = p.installation ? BigInt(p.installation.id) : undefined;
   if (inst === undefined) return 'ignored:no-installation';
