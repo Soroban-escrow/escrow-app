@@ -1,11 +1,12 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { checkWalletBalances, type WalletReadiness } from '@skillescrow/shared/src/readiness';
 import { errorText } from '@/lib/errors';
 import { connect, signLinkMessage, signTx, WalletUxError } from '@/lib/wallet';
-import { explorerTx, formatAddress, money, refundWindow, type TokenInfo } from '@/lib/api';
+import { explorerTx, formatAddress, money, type TokenInfo } from '@/lib/api';
 import { CopyButton } from '@/components/CopyButton';
 import { ConfirmDialog } from './confirm-dialog';
+import { FundedCardActions, pollFundedUntilStatusChanges, type PendingActionKind } from './funded-actions';
 
 interface Funded {
   id: string; issueTitle: string; amount: string; token: string; status: string;
@@ -25,7 +26,16 @@ export default function Account() {
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [earnings, setEarnings] = useState<Earning[]>([]);
   const [submitted, setSubmitted] = useState<string | null>(null);
+  const [pendingActions, setPendingActions] = useState<Record<string, PendingActionKind>>({});
   const [confirm, setConfirm] = useState<{ id: string; kind: 'release' | 'refund' } | null>(null);
+  const pollControllers = useRef<AbortController[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const ctrl of pollControllers.current) ctrl.abort();
+      pollControllers.current = [];
+    };
+  }, []);
 
   useEffect(() => {
     fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then(setMe, () => setMe(null));
@@ -70,6 +80,24 @@ export default function Account() {
       if (!s.ok) throw new WalletUxError('The network rejected the transaction.');
       setSubmitted(sj.hash ?? null);
       setMsg({ ok: true, text: `${kind === 'release' ? 'Release' : 'Refund'} submitted.` });
+      setPendingActions((prev) => ({ ...prev, [id]: kind }));
+      const ctrl = new AbortController();
+      pollControllers.current.push(ctrl);
+      const previousStatus = funded.find((f) => f.id === id)?.status ?? 'OPEN';
+      void pollFundedUntilStatusChanges<Funded>({
+        bountyId: id,
+        previousStatus,
+        onUpdate: setFunded,
+        signal: ctrl.signal,
+      }).then((res) => {
+        if (ctrl.signal.aborted) return;
+        setPendingActions((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        if (res.changed) setSubmitted(null);
+      });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof WalletUxError ? e.message : 'Something went wrong. Please try again.' });
     } finally { setBusy(false); }
@@ -150,13 +178,12 @@ export default function Account() {
           <div className="row"><a href={`/b/${f.id}`}>{f.issueTitle || `Bounty ${f.id}`}</a><span className="badge">{f.status}</span></div>
           <div className="row muted">
             <span className="amount">{money(f.amount, f.token, tokens)}</span>
-            {f.status === 'OPEN' && <span>
-              <button disabled={busy} onClick={() => setConfirm({ id: f.id, kind: 'release' })}>Release</button>
-              {' '}
-              {refundWindow(f.deadline).open
-                ? <button className="ghost" disabled={busy} onClick={() => setConfirm({ id: f.id, kind: 'refund' })}>Refund</button>
-                : <small>{refundWindow(f.deadline).label}</small>}
-            </span>}
+            <FundedCardActions
+              bounty={f}
+              busy={busy}
+              pendingAction={pendingActions[f.id]}
+              onAction={(id, kind) => setConfirm({ id, kind })}
+            />
           </div>
         </div>
       ))}
