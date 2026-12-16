@@ -109,6 +109,23 @@ describe('parseCommand', () => {
     const reason = 'x'.repeat(10_000);
     expect(parseCommand(`/bounty dispute ${reason}`)).toEqual({ kind: 'dispute', reason });
   });
+  it('matches supported tokens case-insensitively and lists supported tokens for unknown ones (#329)', () => {
+    expect(parseCommand('/bounty 50 usdc 7d')).toEqual({ kind: 'fund', amount: 500000000n, token: 'USDC', days: 7 });
+    expect(parseCommand('/bounty 25 xlm 10d')).toEqual({ kind: 'fund', amount: 250000000n, token: 'XLM', days: 10 });
+    expect(parseCommand('/bounty 10 UsDc')).toEqual({ kind: 'fund', amount: 100000000n, token: 'USDC', days: 14 });
+    expect(parseCommand('/bounty 50 EURC 7d')).toEqual({
+      kind: 'error',
+      message: 'Unsupported token "EURC". Supported tokens: USDC, XLM.',
+    });
+    expect(parseCommand('/bounty 50 btc 7d')).toEqual({
+      kind: 'error',
+      message: 'Unsupported token "btc". Supported tokens: USDC, XLM.',
+    });
+    expect(parseCommand('/bounty 50 XLM 7d', ['USDC'])).toEqual({
+      kind: 'error',
+      message: 'Unsupported token "XLM". Supported tokens: USDC.',
+    });
+  });
 });
 
 describe('command metadata (#135)', () => {
