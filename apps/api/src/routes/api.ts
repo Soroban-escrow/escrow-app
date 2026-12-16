@@ -196,7 +196,14 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
       include: { repo: { select: { fullName: true } }, prs: { include: { pr: { include: { reviews: { orderBy: { createdAt: 'desc' }, take: 1 } } } } }, payouts: true },
     });
     if (!b) return err(reply, 404, 'not_found', 'bounty not found');
-    return ser({ ...b, prs: b.prs.map((l) => l.pr) }); // the API keeps returning a flat PR list
+    return ser({
+      ...b,
+      prs: b.prs.map((l) => ({
+        ...l.pr,
+        headSha: l.pr.headSha,
+        reviews: l.pr.reviews.map((r) => ({ ...r, createdAt: r.createdAt, headSha: r.headSha })),
+      })),
+    }); // the API keeps returning a flat PR list with latest review timestamp + headSha
   });
 
   app.post('/bounties/:id/dispute', { ...authed(true), ...mutationLimit }, async (req, reply) => {
