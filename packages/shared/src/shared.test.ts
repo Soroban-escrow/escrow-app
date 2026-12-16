@@ -109,6 +109,20 @@ describe('parseCommand', () => {
     const reason = 'x'.repeat(10_000);
     expect(parseCommand(`/bounty dispute ${reason}`)).toEqual({ kind: 'dispute', reason });
   });
+  it.each([
+    ['quoted single line', '> /bounty 50 USDC 7d', null],
+    ['nested quote', '>> /bounty 50 USDC 7d', null],
+    ['indented quote', '   > /bounty 50 USDC 7d', null],
+    ['quoted reply followed by real command', '> /bounty 50 USDC 7d\n\n/bounty 100 USDC 14d', { kind: 'fund', amount: 1000000000n, token: 'USDC', days: 14 }],
+    ['backtick fenced block only', '```\n/bounty 50 USDC 7d\n```', null],
+    ['backtick fenced block with language tag', '```text\n/bounty 50 USDC 7d\n```', null],
+    ['tilde fenced block only', '~~~\n/bounty 50 USDC 7d\n~~~', null],
+    ['unclosed fenced block', '```\n/bounty 50 USDC 7d', null],
+    ['fenced block followed by real command', '```\n/bounty 50 USDC 7d\n```\n/bounty 25 XLM 5d', { kind: 'fund', amount: 250000000n, token: 'XLM', days: 5 }],
+    ['quoted line then plain prose then command', '> /bounty 50 USDC\nSounds good!\n/bounty 20 USDC', null],
+  ])('ignores quotes and fenced code blocks: %s (#331)', (_label, input, expected) => {
+    expect(parseCommand(input)).toEqual(expected);
+  });
 });
 
 describe('command metadata (#135)', () => {

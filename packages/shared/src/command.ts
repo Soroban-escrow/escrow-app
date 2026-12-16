@@ -12,10 +12,52 @@ export type Command =
 // its own); it is re-exported here so existing imports keep working.
 export { DEFAULT_DAYS };
 
-/** Parses the FIRST line of an issue comment. Returns null if it is not a /bounty command. */
+/**
+ * Returns the first non-blank line outside Markdown blockquotes (`> ...`) and
+ * fenced code blocks (`` ``` `` or `~~~`), or `null` if none exists.
+ */
+function firstCommandCandidateLine(body: string): string | null {
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+
+  for (const rawLine of body.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+
+    if (fenceChar !== null) {
+      const closeMatch = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).exec(trimmed);
+      if (closeMatch) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (openMatch) {
+      fenceChar = openMatch[1]![0] as '`' | '~';
+      fenceLen = openMatch[1]!.length;
+      continue;
+    }
+
+    if (trimmed === '' || trimmed.startsWith('>')) continue;
+    return trimmed;
+  }
+
+  return null;
+}
+
+/**
+ * Parses the first non-blank, non-quoted line outside fenced code blocks
+ * (`` ``` `` / `~~~`) in an issue comment.
+ *
+ * Commands inside blockquotes (`> /bounty ...`) or fenced code blocks are
+ * ignored so quoting or illustrating syntax never triggers the bot. Returns
+ * `null` if the first candidate line is not a `/bounty` command.
+ */
 export function parseCommand(body: string): Command | null {
-  const first = body.replace(/^\s+/, '').split(/\r?\n/, 1)[0] ?? '';
-  const parts = first.trim().split(/\s+/);
+  const first = firstCommandCandidateLine(body);
+  if (!first) return null;
+  const parts = first.split(/\s+/);
   if ((parts[0] ?? '').toLowerCase() !== '/bounty') return null;
   const rest = parts.slice(1);
   const head = (rest[0] ?? '').toLowerCase();
