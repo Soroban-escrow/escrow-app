@@ -33,7 +33,7 @@ const deliveryLog = (deliveryId?: string) => {
 // queue retries them, rather than silently doing nothing.
 const notConfigured = () => { throw new Error('GitHub App is not configured (see docs/GITHUB_APP.md)'); };
 const ghClient = cfg.GITHUB_APP_ID && cfg.GITHUB_APP_PRIVATE_KEY
-  ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY })
+  ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY, apiUrl: cfg.GITHUB_API_URL })
   : null;
 const gh: GithubPort = ghClient ? asPort(ghClient) : { getPermission: async () => notConfigured(), postComment: async () => notConfigured() };
 

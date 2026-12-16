@@ -28,7 +28,7 @@ const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
  * Every path segment that comes from outside is validated before it is put in a URL.
  */
 export function createGithubClient(cfg: GithubClientConfig) {
-  const api = cfg.apiUrl ?? 'https://api.github.com';
+  const api = (cfg.apiUrl ?? 'https://api.github.com').replace(/\/+$/, '');
   const doFetch = cfg.fetchImpl ?? fetch;
   const now = cfg.now ?? Date.now;
   const pem = cfg.privateKey.replace(/\\n/g, '\n');

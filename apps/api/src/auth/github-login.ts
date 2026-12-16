@@ -15,8 +15,21 @@ export interface LoginDeps {
   /** signing key for the state cookie */
   secret: string;
   adminGithubIds: bigint[];
+  /** GitHub API base URL (defaults to https://api.github.com; supports GHES e.g. https://ghe.example/api/v3). */
+  apiUrl?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
+}
+
+function githubApiBase(apiUrl?: string): string {
+  return (apiUrl ?? 'https://api.github.com').replace(/\/+$/, '');
+}
+
+function githubWebOrigin(apiUrl?: string): string {
+  const base = githubApiBase(apiUrl);
+  const parsed = new URL(base);
+  if (parsed.hostname === 'api.github.com') return 'https://github.com';
+  return parsed.origin;
 }
 
 const b64u = (b: Buffer) => b.toString('base64url');
@@ -34,7 +47,7 @@ export function startLogin(d: LoginDeps, next: unknown) {
   const verifier = b64u(randomBytes(48));
   const exp = (d.now ?? Date.now)() + TTL_MS;
   const payload = b64u(Buffer.from(JSON.stringify({ state, verifier, exp, next: safeNext(next) })));
-  const url = new URL('https://github.com/login/oauth/authorize');
+  const url = new URL(`${githubWebOrigin(d.apiUrl)}/login/oauth/authorize`);
   url.search = new URLSearchParams({
     client_id: d.clientId, redirect_uri: d.callbackUrl, state,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
@@ -57,14 +70,14 @@ export async function finishLogin(d: LoginDeps, q: { code?: string; state?: stri
   if (!eq(st.state, q.state)) throw new LoginError(400, 'bad_state', 'login state does not match');
 
   const f = d.fetchImpl ?? fetch;
-  const tr = await f('https://github.com/login/oauth/access_token', {
+  const tr = await f(`${githubWebOrigin(d.apiUrl)}/login/oauth/access_token`, {
     method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' },
     body: JSON.stringify({ client_id: d.clientId, client_secret: d.clientSecret, code: q.code, redirect_uri: d.callbackUrl, code_verifier: st.verifier }),
   });
   const tj = (await tr.json().catch(() => ({}))) as { access_token?: string; error?: string };
   if (!tr.ok || !tj.access_token) throw new LoginError(400, 'github_rejected', `GitHub rejected the login${tj.error ? ` (${tj.error})` : ''}`);
 
-  const ur = await f('https://api.github.com/user', { headers: { authorization: `Bearer ${tj.access_token}`, accept: 'application/vnd.github+json', 'user-agent': 'skillescrow' } });
+  const ur = await f(`${githubApiBase(d.apiUrl)}/user`, { headers: { authorization: `Bearer ${tj.access_token}`, accept: 'application/vnd.github+json', 'user-agent': 'skillescrow' } });
   if (!ur.ok) throw new LoginError(502, 'github_unavailable', 'could not read your GitHub profile');
   const u = (await ur.json()) as { id: number; login: string; avatar_url?: string };
   if (!Number.isInteger(u.id) || !u.login) throw new LoginError(502, 'github_unavailable', 'unexpected GitHub response');

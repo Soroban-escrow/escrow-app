@@ -7,6 +7,6 @@ loadDotEnv();
 const cfg = loadConfig();
 if (!cfg.GITHUB_APP_ID || !cfg.GITHUB_APP_PRIVATE_KEY) throw new Error('GitHub App is not configured');
 const db = createDb(cfg.DATABASE_URL);
-const r = await syncInstallations(db, createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY }));
+const r = await syncInstallations(db, createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY, apiUrl: cfg.GITHUB_API_URL }));
 console.log(`synced ${r.installations} installation(s), ${r.repos} repo(s)`);
 await db.$disconnect();

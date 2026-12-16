@@ -67,6 +67,7 @@ const schema = z.object({
   GITHUB_APP_PRIVATE_KEY: z.string().includes('PRIVATE KEY').optional(),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
   GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  GITHUB_API_URL: z.string().url().default('https://api.github.com'),
   ADMIN_GITHUB_IDS: z.string().regex(/^\d+(,\d+)*$/).optional(),
   ANTHROPIC_API_KEY: z.string().min(10).optional(),
   AI_MODEL: z.string().default('claude-sonnet-5-5'),
