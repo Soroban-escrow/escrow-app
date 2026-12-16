@@ -12,16 +12,29 @@ export interface EventMeta {
 
 export type Outcome = 'applied' | 'stale' | 'untracked' | 'anomaly';
 
-export function isStaleEventId(lastEventId: string | null | undefined, eventId: string): boolean {
-  if (!lastEventId) return false;
+export function isStaleEventId(
+  lastEventId: string | null | undefined,
+  eventId: string,
+  log?: (msg: string, extra?: unknown) => void
+): boolean {
   const parse = (id: string) => {
-    const [toid, index = '0'] = id.split('-');
+    const parts = id.split('-');
+    if (parts.length > 2) return null;
+    const [toid, index = '0'] = parts;
     if (!/^\d+$/.test(toid ?? '') || !/^\d+$/.test(index)) return null;
-    return [BigInt(toid!), BigInt(index!)] as const;
+    return [BigInt(toid!), BigInt(index)] as const;
   };
-  const last = parse(lastEventId);
   const next = parse(eventId);
-  if (!last || !next) return lastEventId >= eventId;
+  if (!next) {
+    log?.('unparsable event id encountered while checking staleness', { lastEventId: lastEventId ?? null, eventId });
+    throw new Error(`Unparsable event id "${eventId}"`);
+  }
+  if (!lastEventId) return false;
+  const last = parse(lastEventId);
+  if (!last) {
+    log?.('unparsable stored lastEventId encountered while checking staleness', { lastEventId, eventId });
+    throw new Error(`Unparsable lastEventId "${lastEventId}"`);
+  }
   if (last[0] !== next[0]) return last[0] > next[0];
   return last[1] >= next[1];
 }
@@ -67,7 +80,7 @@ export async function applyEvent(tx: Prisma.TransactionClient, ev: ChainEvent, m
       return 'untracked';
     }
     const existing = await tx.bounty.findUnique({ where: { id: ev.id } });
-    if (existing) return isStaleEventId(existing.lastEventId, meta.eventId) ? 'stale' : 'anomaly';
+    if (existing) return isStaleEventId(existing.lastEventId, meta.eventId, meta.log) ? 'stale' : 'anomaly';
     const issueNumber = Number(ev.issue);
     // A submission recorded at /tx/submit binds this exact tx to its intent. Match on it first:
     // two equal-amount intents (e.g. from different maintainers) are interchangeable to the old
@@ -106,7 +119,7 @@ export async function applyEvent(tx: Prisma.TransactionClient, ev: ChainEvent, m
 
   const b = await tx.bounty.findUnique({ where: { id: ev.id } });
   if (!b) return 'untracked';
-  if (isStaleEventId(b.lastEventId, meta.eventId)) return 'stale';
+  if (isStaleEventId(b.lastEventId, meta.eventId, meta.log)) return 'stale';
 
   const done = { lastEventId: meta.eventId, closeTx: meta.txHash };
   switch (ev.kind) {
