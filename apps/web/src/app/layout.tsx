@@ -32,6 +32,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${sans.variable} ${mono.variable} ${serif.variable}`}>
       <body>
+        <a href="#main" className="skip-to-content">Skip to content</a>
         <header className="bar">
           <Link href="/" className="brand" aria-label="SkillEscrow home"><span className="brand-mark" aria-hidden="true" />skillescrow</Link>
           <nav aria-label="Main">
@@ -42,7 +43,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <Link href="/me">Account</Link>
           </nav>
         </header>
-        <main>{children}</main>
+        <main id="main" tabIndex={-1}>{children}</main>
         <MonitoringClient />
         <footer className="foot">
           <span>Funds are held by a Soroban contract on Stellar, not by us.</span>

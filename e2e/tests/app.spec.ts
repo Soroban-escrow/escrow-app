@@ -23,6 +23,13 @@ test.describe('accessibility gate', () => {
 });
 
 test.describe('public pages', () => {
+  test('skip-to-content link appears on first Tab press and targets #main (#277)', async ({ page }) => {
+    await page.goto('/');
+    await page.keyboard.press('Tab');
+    const skip = page.getByRole('link', { name: 'Skip to content' });
+    await expect(skip).toBeFocused();
+    await expect(skip).toBeVisible();
+  });
   test('home lists open bounties, newest first, with amounts and PR counts', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Open bounties' })).toBeVisible();

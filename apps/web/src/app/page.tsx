@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { apiGet, daysLeft, money, plural, timeLeftFraction, totals, type BountySummary, type TokenInfo } from '@/lib/api';
 import { toBaseUnits } from '@skillescrow/shared/src/amounts';
+import { ResultsHeading } from './ResultsHeading';
 
 type Search = { sort?: string; q?: string; minAmount?: string; cursor?: string; token?: string; status?: string; repo?: string; history?: string };
 type Config = { feeBps: number | null; tokens: TokenInfo[] };
@@ -69,7 +70,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Sea
         )}
       </section>
 
-      <div className="section-head"><h2>Bounties</h2>{data && <span className="mono muted small">{plural(items.length, 'result')}</span>}</div>
+      {data ? <ResultsHeading count={items.length} /> : <div className="section-head"><h2>Bounties</h2></div>}
       <form className="filters" action="/" role="search">
         <input className="grow" name="q" placeholder="Search a repo or issue" defaultValue={sp.q} aria-label="Search" />
         <input className="narrow" name="minAmount" inputMode="decimal" placeholder="Min amount" defaultValue={sp.minAmount} aria-label="Minimum amount" />
