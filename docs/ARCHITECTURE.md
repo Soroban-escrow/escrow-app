@@ -10,6 +10,27 @@ GitHub ──webhook──▶ API (Fastify) ──▶ Postgres ◀── worker 
 - **AI is advisory.** `src/ai/` is never imported by `payouts/` or `chain/` (enforced by a test).
 - **Status changes come only from the indexer.** Handlers create intents, PR links and payouts; bounty status follows chain events.
 
+## Payout status lifecycle
+
+The payout row is created when the first eligible merged PR is observed. The worker then advances it only after re-reading the on-chain bounty, while the indexer is responsible for confirming a release. A split release can create more than one `BountyRecipient` row; a `claimed` event marks the corresponding recipient and follows the same confirmation path.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING_WALLET: merged PR creates payout
+    PENDING_WALLET --> QUEUED: winner wallet linked and relayer allowed
+    PENDING_WALLET --> AWAITING_MAINTAINER: wallet linked, relayer disabled
+    QUEUED --> SUBMITTED: relayer submits release
+    SUBMITTED --> CONFIRMED: tx succeeds / release event indexed
+    AWAITING_MAINTAINER --> CONFIRMED: maintainer signs and release indexed
+    QUEUED --> FAILED: contract rejection or max attempts
+    SUBMITTED --> FAILED: failed tx or exhausted retries
+    FAILED --> QUEUED: admin retry of a retryable payout
+```
+
+`PENDING_WALLET` is entered by a merged PR and remains until the contributor links a wallet. `QUEUED` is consumed by the relayer; `SUBMITTED` records the transaction hash before waiting, making a restart safe. `CONFIRMED` is set after a successful transaction or when the indexer sees `released`, `released_split`, or `claimed`. `AWAITING_MAINTAINER` is the manual-signature path. `FAILED` is terminal for contract rejections and after the maximum attempts, except that an administrator may retry an explicitly retryable failure.
+
+Transient relayer errors retain the payout row and increment `attempts`; the worker stores `nextAttemptAt` so backoff survives restarts. The relayer loop does not submit rows whose `nextAttemptAt` is in the future. An administrator should retry only rows whose failure is known to be transient or whose on-chain state has been checked; never retry a row with an unknown submitted transaction without first checking the chain.
+
 ## Modules (`apps/api/src`)
 `chain` wrapper over the generated client · `indexer` decode/apply/poll · `payouts` merge-to-payout state machine and relayer job (behind ports) · `github` webhook signature, `/bounty` commands, PR tracking, criteria, card sync, installation backfill · `auth` GitHub OAuth + sessions, CSRF, SEP-53 wallet linking · `ai` prompt, schema, review, ranking, Anthropic adapter · `worker` BullMQ webhook queue, `review-queue`, indexer/relayer loops · `ops` `alerts` and `reminders` · `routes` HTTP API (`/bounties`, `/fund`, `/admin`, `/auth`, `/health`) · `apps/web` Next.js pages.
 
