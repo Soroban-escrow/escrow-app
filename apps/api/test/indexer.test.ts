@@ -56,6 +56,20 @@ describe('decodeEvent', () => {
     const b = decodeEvent({ topic: [sym('bounty'), sym('resolved'), u64(2n)], value: nativeToScVal({ ...base, winner: null }, { type: t as never }) });
     expect(b).toMatchObject({ kind: 'resolved', winner: null });
   });
+
+  it('decodes split release and claim events', () => {
+    const winner = addr();
+    const split = decodeEvent({
+      topic: [sym('bounty'), sym('released_split'), u64(2n)],
+      value: nativeToScVal({ winner, amount: 40n, caller: winner }, { type: { winner: ['symbol', 'address'], amount: ['symbol', 'i128'], caller: ['symbol', 'address'] } as never }),
+    });
+    expect(split).toEqual({ kind: 'released_split', id: 2n, winner, amount: 40n, caller: winner });
+    const claim = decodeEvent({
+      topic: [sym('bounty'), sym('claimed'), u64(2n)],
+      value: nativeToScVal({ winner, amount: 40n }, { type: { winner: ['symbol', 'address'], amount: ['symbol', 'i128'] } as never }),
+    });
+    expect(claim).toEqual({ kind: 'claimed', id: 2n, winner, amount: 40n });
+  });
 });
 
 const meta = (n: number) => ({ eventId: String(n).padStart(20, '0'), txHash: `tx${n}`, closedAt: new Date('2026-11-02T00:00:00Z') });
