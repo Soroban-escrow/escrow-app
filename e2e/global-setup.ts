@@ -12,10 +12,10 @@ export default async function setup() {
   await db.query('TRUNCATE "AuditLog","Payout","Dispute","AiReview","PullRequestBounty","PullRequest","Bounty","FundingIntent","Repo","Installation","Session","User" CASCADE');
   await db.query(`INSERT INTO "Installation"(id,"accountLogin","accountType") VALUES (1,'acme','Organization')`);
   await db.query(`INSERT INTO "Repo"(id,"installationId","fullName",private) VALUES (100,1,'acme/widgets',false),(101,1,'acme/gadgets',false)`);
-  const bounty = (id: number, repo: number, issue: number, title: string, amount: string, days: number, crit: string[]) =>
-    db.query(`INSERT INTO "Bounty"(id,"repoId","issueNumber","issueTitle","issueUrl",criteria,maintainer,token,amount,"feeBps",deadline,"relayerAllowed",status,"fundTx","createdAt","updatedAt")
-      VALUES ($1,$2,$3,$4,'https://github.com/acme/x/issues/1',$5,'GMAINT','CUSDCE2E',$6,300,now()+($7||' days')::interval,true,'OPEN','tx',now(),now())`, [id, repo, issue, title, crit, amount, String(days)]);
-  await bounty(1, 100, 7, 'Retry failed HTTP requests', '500000000', 5, ['Retries 3 times', 'Adds a unit test']);
+  const bounty = (id: number, repo: number, issue: number, title: string, amount: string, days: number, crit: string[], maintainerGithubId: number | null = null) =>
+    db.query(`INSERT INTO "Bounty"(id,"repoId","issueNumber","issueTitle","issueUrl",criteria,maintainer,"maintainerGithubId",token,amount,"feeBps",deadline,"relayerAllowed",status,"fundTx","createdAt","updatedAt")
+      VALUES ($1,$2,$3,$4,'https://github.com/acme/x/issues/1',$5,'GMAINT',$8,'CUSDCE2E',$6,300,now()+($7||' days')::interval,true,'OPEN','tx',now(),now())`, [id, repo, issue, title, crit, amount, String(days), maintainerGithubId]);
+  await bounty(1, 100, 7, 'Retry failed HTTP requests', '500000000', 5, ['Retries 3 times', 'Adds a unit test'], 55);
   await bounty(2, 100, 8, 'Add dark mode', '1200000000', 20, []);
   await bounty(3, 101, 9, 'Fix flaky CI', '250000000', 2, ['CI is green 10 runs in a row']);
   await db.query(`INSERT INTO "Bounty"(id,"repoId","issueNumber","issueTitle","issueUrl",criteria,maintainer,token,amount,"feeBps",deadline,"relayerAllowed",status,"fundTx","createdAt","updatedAt")

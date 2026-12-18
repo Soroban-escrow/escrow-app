@@ -198,6 +198,24 @@ async function freshDispute() {
   await db.end();
 }
 
+test.describe('dispute request', () => {
+  test('signed-in maintainer can submit a dispute from the bounty page', async ({ page }) => {
+    await signIn(page, 'user');
+    await page.goto('/b/1');
+    await expect(page.getByRole('heading', { name: 'Request a dispute' })).toBeVisible();
+    await page.getByLabel('Dispute reason').fill('The merged work did not satisfy the acceptance criteria.');
+    await page.getByRole('button', { name: 'Request dispute' }).click();
+    await expect(page.getByRole('status')).toContainText('Dispute request sent to the review queue.');
+  });
+
+  test('signed-out visitor sees a sign-in link instead of submitting', async ({ page }) => {
+    await page.goto('/b/1');
+    await expect(page.getByRole('heading', { name: 'Request a dispute' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Sign in with GitHub' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Request dispute' })).toBeDisabled();
+  });
+});
+
 test.describe('admin', () => {
   test('non-admins are turned away', async ({ page }) => {
     await signIn(page, 'user');
