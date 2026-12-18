@@ -18,6 +18,7 @@ describe('isStaleEventId', () => {
     expect(isStaleEventId(null, '1')).toBe(false);
     expect(isStaleEventId('9', '10')).toBe(false);
     expect(isStaleEventId('10', '9')).toBe(true);
-    expect(isStaleEventId('opaque-b', 'opaque-a')).toBe(true);
+    expect(() => isStaleEventId('opaque-b', 'opaque-a')).toThrow(/unparseable/);
+    expect(() => isStaleEventId('9-1', '10-1')).toThrow(/unparseable/);
   });
 });
