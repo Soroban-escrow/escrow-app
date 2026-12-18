@@ -10,6 +10,9 @@ export interface AlertInputs {
   minRelayerXlm: number;
   /** latest ledger on the network, to measure indexer lag */
   latestLedger?: number;
+  indexerLagAlertLedgers?: number;
+  lagMonitor?: (lag: number, now: Date) => boolean;
+  submittedStaleMinutes?: number;
 }
 
 const HOUR_MS = 3600e3;
@@ -27,12 +30,24 @@ export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   if (failed > 0) out.push(`${failed} payout(s) FAILED and need attention — see ${RUNBOOK_URL}#alert-payouts-failed`);
 
   const cursor = await a.db.indexerCursor.findUnique({ where: { id: 'bounty_escrow' } });
-  if (a.latestLedger !== undefined && cursor && a.latestLedger - cursor.ledger > 60) {
-    // 60 ledgers is about 5 minutes
-    out.push(`Indexer is ${a.latestLedger - cursor.ledger} ledgers behind — see ${RUNBOOK_URL}#alert-indexer-lag`);
+  const lag = a.latestLedger !== undefined && cursor ? Math.max(0, a.latestLedger - cursor.ledger) : 0;
+  const overThreshold = lag > (a.indexerLagAlertLedgers ?? 60);
+  if (a.lagMonitor ? a.lagMonitor(overThreshold ? lag : 0, now) : overThreshold) {
+    out.push(`Indexer is ${lag} ledgers behind — see ${RUNBOOK_URL}#alert-indexer-lag`);
   }
   const stale = await a.db.dispute.count({ where: { status: { in: [DisputeStatus.REQUESTED, DisputeStatus.OPENED_ONCHAIN] }, createdAt: { lt: new Date(now.getTime() - DISPUTE_REVIEW_HOURS * HOUR_MS) } } });
   if (stale > 0) out.push(`${stale} dispute(s) older than ${DISPUTE_REVIEW_HOURS} h — see ${RUNBOOK_URL}#alert-disputes-overdue`);
+
+  // Payouts submitted to the network that never settled: the tx is probably stuck or dropped (#87).
+  const staleMinutes = a.submittedStaleMinutes ?? 10;
+  const stuck = await a.db.payout.findMany({
+    where: { status: 'SUBMITTED', updatedAt: { lt: new Date(now.getTime() - staleMinutes * 60_000) } },
+    select: { bountyId: true, txHash: true },
+    orderBy: { updatedAt: 'asc' },
+  });
+  for (const p of stuck) {
+    out.push(`Payout for bounty ${p.bountyId} has been SUBMITTED for over ${staleMinutes} min without settling (tx ${p.txHash ?? 'unknown'}) — see ${RUNBOOK_URL}#alert-payouts-stuck-submitted`);
+  }
 
   // merged-but-unpaid PRs whose refund window opens within 72 h: the arbiter may need to act
   const risky = await a.db.payout.findMany({
@@ -43,17 +58,28 @@ export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   return out;
 }
 
-/** Sends alerts to the webhook, at most once per message per cooldown. */
-export function alertSender(url: string | undefined, log: (m: string, x?: unknown) => void, cooldownMs = HOUR_MS, fetchImpl: typeof fetch = fetch) {
-  const sent = new Map<string, number>();
-  return {
-    async claim(message, now, cooldownMs) {
-      const last = sent.get(message);
-      if (last !== undefined && last + cooldownMs > now) return false;
-      sent.set(message, now);
-      return true;
-    },
+/** Requires continuously elevated lag for the configured duration before alerting. */
+export function indexerLagMonitor(minutes: number): (lag: number, now: Date) => boolean {
+  let breachedAt: number | undefined;
+  return (lag, now) => {
+    if (lag <= 0) { breachedAt = undefined; return false; }
+    breachedAt ??= now.getTime();
+    return now.getTime() - breachedAt >= minutes * 60_000;
   };
+}
+
+export const ALERT_COOLDOWN_MS = HOUR_MS;
+export interface AlertCooldownStore {
+  claim(message: string, now: number, cooldownMs: number): Promise<boolean>;
+}
+export function memoryCooldown(): AlertCooldownStore {
+  const sent = new Map<string, number>();
+  return { async claim(message, now, cooldownMs) {
+    const last = sent.get(message);
+    if (last !== undefined && last + cooldownMs > now) return false;
+    sent.set(message, now);
+    return true;
+  } };
 }
 
 /** Minimal slice of ioredis we need (keeps the alert code easy to fake in tests). */
@@ -81,13 +107,15 @@ export function redisCooldown(redis: RedisCooldownClient): AlertCooldownStore {
 export function alertSender(
   url: string | undefined,
   log: (m: string, x?: unknown) => void,
-  cooldownMs = HOURS,
+  cooldownMs = ALERT_COOLDOWN_MS,
   fetchImpl: typeof fetch = fetch,
   store: AlertCooldownStore = memoryCooldown(),
 ) {
   return async (messages: string[], now = Date.now()) => {
     for (const m of messages) {
-      if (!await store.claim(m, now, cooldownMs)) continue;
+      // The measured lag changes each minute; keep its cooldown key stable.
+      const key = m.startsWith('Indexer is ') && m.includes(' ledgers behind') ? 'indexer_lag' : m;
+      if (!await store.claim(key, now, cooldownMs)) continue;
       log('ALERT', m);
       if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: `SkillEscrow: ${m}` }) }).catch(() => {});
     }

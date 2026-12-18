@@ -18,6 +18,10 @@ export function webhookProducer(redisUrl: string) {
       await queue.add(event, { id, deliveryId: id, event, payload }, { jobId: id, attempts: 5, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 1000, removeOnFail: 5000 });
     },
     close: async () => { await queue.close(); conn.disconnect(); },
+    depth: async () => {
+      const counts = await queue.getJobCounts('waiting', 'active', 'delayed', 'failed');
+      return Object.values(counts).reduce((sum, count) => sum + count, 0);
+    },
   };
 }
 

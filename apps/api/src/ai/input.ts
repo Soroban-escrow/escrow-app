@@ -6,6 +6,8 @@ export interface ReviewInput {
   readmeExcerpt?: string; language?: string;
 }
 
+export const PROMPT_VERSION = '2026-11-02';
+
 const EXCLUDED = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|poetry\.lock)$|(^|\/)(vendor|node_modules|dist|build|target)\/|\.min\.(js|css)$|\.(png|jpe?g|gif|webp|pdf|wasm|zip)$|\.snap$/i;
 export const MAX_ISSUE_CHARS = 8_000;
 export const MAX_PR_BODY_CHARS = 4_000;

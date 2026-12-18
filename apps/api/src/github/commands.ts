@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { DisputeStatus } from '@prisma/client';
-import { fromBaseUnits, parseCommand } from '@skillescrow/shared';
+import { formatCommandHelp, fromBaseUnits, parseCommand } from '@skillescrow/shared';
 import type { Db } from '../db.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
 
@@ -18,6 +18,9 @@ export interface CommandDeps {
   tokens: Record<'USDC' | 'XLM', { address: string; min: bigint; max: bigint }>;
   minDays: number;
   maxDays: number;
+  /** #328: same caps the review pipeline enforces, so the command reply matches reality. */
+  maxReviewsPerPrPerDay?: number;
+  maxReviewsPerRepoPerDay?: number;
   now?: () => Date;
   /** schedules an immediate forced re-review of a PR (wired to the review queue) */
   requestReview?: (prId: bigint) => Promise<void>;
@@ -31,12 +34,8 @@ export interface IssueCommentPayload {
 }
 
 const WRITERS = new Set(['admin', 'maintain', 'write']);
-const HELP = [
-  '**SkillEscrow commands**',
-  '- `/bounty <amount> [USDC|XLM] [<days>d]` fund this issue, e.g. `/bounty 50 USDC 14d` (needs write access)',
-  '- `/bounty dispute <reason>` flag a problem on a bountied issue',
-  '- `/bounty help`',
-].join('\n');
+// Rendered from the shared command metadata, like the docs page (#135).
+const HELP = formatCommandHelp();
 
 /** Returns a short outcome string for logs/tests. Never throws on user error, only on infrastructure failure. */
 export async function handleIssueComment(d: CommandDeps, p: IssueCommentPayload): Promise<string> {
@@ -60,6 +59,30 @@ export async function handleIssueComment(d: CommandDeps, p: IssueCommentPayload)
     const pr = await d.db.pullRequest.findFirst({ where: { number: p.issue.number, bounties: { some: { bounty: { repoId: BigInt(p.repository.id) } } } } });
     if (!pr) return await reply('This pull request is not linked to a bounty, so there is nothing to review against.'), 'rejected:not-linked';
     if (!d.requestReview) return 'ignored:reviews-disabled';
+    // #328: apply the daily caps here, before queueing, so the user is told
+    // immediately instead of waiting for a review that will never arrive.
+    const now = (d.now ?? (() => new Date()))();
+    const since = new Date(now.getTime() - 86_400_000);
+    const capPr = d.maxReviewsPerPrPerDay ?? 5;
+    const capRepo = d.maxReviewsPerRepoPerDay ?? 50;
+    const perPr = await d.db.aiReview.count({ where: { prId: pr.id, createdAt: { gte: since } } });
+    const perRepo = await d.db.aiReview.count({
+      where: { createdAt: { gte: since }, pr: { bounties: { some: { bounty: { repoId: BigInt(p.repository.id) } } } } },
+    });
+    const limited = perPr >= capPr ? 'this pull request' : perRepo >= capRepo ? 'this repository' : null;
+    if (limited) {
+      const oldest = await d.db.aiReview.findFirst({
+        where: limited === 'this pull request'
+          ? { prId: pr.id, createdAt: { gte: since } }
+          : { createdAt: { gte: since }, pr: { bounties: { some: { bounty: { repoId: BigInt(p.repository.id) } } } } },
+        orderBy: { createdAt: 'asc' },
+      });
+      const resetsAt = oldest ? new Date(oldest.createdAt.getTime() + 86_400_000).toISOString() : new Date(now.getTime() + 86_400_000).toISOString();
+      return await reply(
+        `Daily AI review limit reached for ${limited} (${Math.min(perPr, perRepo)}/${limited === 'this pull request' ? capPr : capRepo} today). ` +
+        `The counter resets at ${resetsAt}.`,
+      ), 'rate_limited';
+    }
     await d.requestReview(pr.id);
     return await reply('Re-review queued. The review comment on this PR will be updated shortly.'), 'review-requested';
   }

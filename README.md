@@ -382,10 +382,30 @@ Each group is optional. Leave it unset and that feature stays off.
 | **Proxy** | `TRUST_PROXY` | Behind Render/Vercel/nginx, set the number of proxy hops (e.g. `1`) or a comma-separated list of proxy IPs/CIDRs so rate limits apply per real client IP instead of per proxy. Unset by default (no proxy trusted); `true` and `/0` ranges are rejected. |
 | **Admin** | `ADMIN_GITHUB_IDS` | Comma-separated GitHub user ids that get `/admin`. Re-applied on every login. |
 | **Alerts** | `ALERT_WEBHOOK_URL` | Low relayer balance, failed payouts, indexer lag, stale disputes. |
+| **Web CSP** | `CSP_MODE`, `CSP_REPORT_URI` | Content-Security-Policy is sent report-only by default. `CSP_MODE=enforce` enforces it. `CSP_REPORT_URI` receives violation reports. See [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md#web-response-headers). |
+| **Cache purge** | web: `REVALIDATE_SECRET`; API/worker: `REVALIDATE_URL`, `REVALIDATE_SECRET` | After a bounty changes state, the worker asks the web app to purge cached pages. Set the same secret (32+ characters) on both. Unset disables purging; pages then refresh when their short revalidation period ends. |
+| **Error reporting** (web) | `NEXT_PUBLIC_ERROR_REPORTING_DSN`, `NEXT_PUBLIC_RELEASE`, `NEXT_PUBLIC_VITALS_SAMPLE_RATE` | Build-time values. With no DSN, nothing is sent. The DSN must be a Sentry or GlitchTip project DSN (`https://<key>@<host>/<project>`). `NEXT_PUBLIC_RELEASE` tags events with the git SHA; `NEXT_PUBLIC_VITALS_SAMPLE_RATE` (0 to 1, default 0.1) sets the share of Core Web Vitals reported. Event fields are scrubbed before sending. |
 | **Network** | `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE`, `TOKEN_USDC_CONTRACT_ID`, `TOKEN_XLM_CONTRACT_ID` | Defaults to Stellar **testnet**. |
+| **Network** (web) | `NEXT_PUBLIC_STELLAR_NETWORK`, `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE`, `NEXT_PUBLIC_HORIZON_URL`, `NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE` | Build-time values, all read through `apps/web/src/lib/network.ts`. `NEXT_PUBLIC_STELLAR_NETWORK` (`testnet` by default, `public`, `futurenet` or `local`) picks the label, passphrase, Horizon and explorer; the others override one value each. `next dev`, `next build` and `next start` fail when an override belongs to a different network. The browser reaches Horizon through `/horizon/accounts/:id` on the web origin. |
 
 > **Note for deployment:** `API_INTERNAL_URL` is read when `next build` runs — Next bakes rewrite
 > destinations into the build. Set it at build time, not only at start.
+
+---
+
+## Bot commands
+
+Comment these on GitHub; the first line of the comment is the command. The bot's `/bounty help`
+reply, the [docs page](apps/web/src/app/docs/page.tsx) and this table are all generated from
+[`COMMANDS`](packages/shared/src/command.ts) in `@skillescrow/shared`, and a test fails if this
+table no longer matches it.
+
+| Command | What it does | Who and where |
+|---|---|---|
+| `/bounty <amount> [USDC\|XLM] [<days>d]` e.g. `/bounty 50 USDC 14d` | Fund this issue. The bot replies with a funding link; the token defaults to USDC and the duration to 14 days. | Collaborators with write access, on an issue |
+| `/bounty dispute <reason>` e.g. `/bounty dispute the merged PR does not meet the criteria` | Flag a problem on a bountied issue for a human arbiter. | The bounty maintainer or an author of a linked PR, on an issue |
+| `/bounty review` | Queue a fresh AI review of this pull request against the bounty criteria. | Collaborators with write access, on a pull request |
+| `/bounty help` | List these commands. | Anyone, on an issue or pull request |
 
 ---
 
@@ -419,6 +439,13 @@ LIVE_GITHUB=1 LIVE_REPO=owner/name LIVE_ISSUE=1 \
 All responses use one error shape: `{ "error": { "code": "…", "message": "…" } }`.
 Mutations need a session cookie **and** an `X-CSRF-Token` header. Rate limits are per signed-in user,
 falling back to per IP.
+
+**Private repositories.** Public reads (`/bounties`, `/bounties/:id`, `/filters`, `/users/:login`)
+*exclude* bounties on private repositories rather than redacting their fields. A private bounty
+detail therefore returns the same 404 as a missing bounty, and its repo, title, criteria and token
+never appear in lists or filters. Exclusion was chosen over redaction because it removes any chance
+of leaking sensitive metadata. The maintainer still sees those bounties on the session-only
+`/me/funded` and `/me/earnings`.
 
 <details>
 <summary><b>Endpoint reference</b></summary>

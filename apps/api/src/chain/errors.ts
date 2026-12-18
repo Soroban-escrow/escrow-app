@@ -1,10 +1,12 @@
-// Mirrors contracts/bounty_escrow/src/errors.rs. Never renumber.
-export const CONTRACT_ERRORS: Readonly<Record<number, string>> = {
-  1: 'AlreadyInitialized', 2: 'NotInitialized', 3: 'Unauthorized', 4: 'Paused',
-  5: 'TokenNotAllowed', 6: 'AmountTooSmall', 7: 'AmountTooLarge', 8: 'InvalidDeadline',
-  9: 'IssueAlreadyFunded', 10: 'BountyNotFound', 11: 'InvalidStatus', 12: 'DeadlineNotReached',
-  13: 'SelfPayout', 14: 'InvalidSplit', 15: 'InvalidFee', 16: 'Overflow', 17: 'RelayerNotAllowed',
-};
+import { Errors } from '@skillescrow/contract-client';
+
+/**
+ * Contract error names, read from the generated bindings so the lookup cannot drift from
+ * the contract (#309). Codes are never renumbered after deploy.
+ */
+export const CONTRACT_ERRORS: Readonly<Record<number, string>> = Object.fromEntries(
+  Object.entries(Errors).map(([code, entry]) => [Number(code), entry.message]),
+);
 
 /** Extracts "Error(Contract, #N)" from a simulation/RPC message. */
 export function contractErrorName(message: string): string | undefined {

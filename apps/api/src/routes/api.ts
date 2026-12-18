@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { net } from '@skillescrow/shared';
 import { createChallenge, unlinkWallet, verifyChallenge, WalletError } from '../auth/wallet.js';
 import type { IssueCommenter } from '../ops/reminders.js';
-import { COOKIE, csrfToken, csrfValid, destroySession, destroyAllSessions, getSessionUser, renewSessionIfNeeded } from '../auth/session.js';
-import { clearStateCookie, finishLogin, LoginError, OAUTH_COOKIE, sessionCookie, startLogin, stateCookie, type LoginDeps } from '../auth/github-login.js';
+import { COOKIE, csrfToken, csrfValid, destroySession, destroyAllSessions, destroyUserSession, getSessionUser, listUserSessions, renewSessionIfNeeded } from '../auth/session.js';
+import { parseCookies } from '../auth/cookies.js';
+import { clearSessionCookie, clearStateCookie, finishLogin, LoginError, OAUTH_COOKIE, sessionCookie, startLogin, stateCookie, type LoginDeps } from '../auth/github-login.js';
 import type { Db } from '../db.js';
 import { mutationLimit as limit } from './limits.js';
 import { registerAdmin, type AdminChain } from './admin.js';
@@ -47,8 +48,7 @@ export const listQuerySchema = z.object({
 });
 
 export function registerApi(app: FastifyInstance, d: ApiDeps) {
-  const cookies = (req: FastifyRequest) =>
-    Object.fromEntries((req.headers.cookie ?? '').split(';').map((c) => c.trim().split('=') as [string, string]).filter(([k]) => k));
+  const cookies = (req: FastifyRequest) => parseCookies(req.headers.cookie);
   const secure = d.login?.callbackUrl.startsWith('https://') ?? false;
 
   async function requireUser(req: Authed, reply: FastifyReply, mutating: boolean) {
@@ -93,12 +93,53 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
 
   app.post('/auth/logout', authed(true), async (req, reply) => {
     await destroySession(d.db, (req as Authed).sessionId!);
-    return reply.header('set-cookie', `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`).send({ ok: true });
+    return reply.header('set-cookie', clearSessionCookie(secure)).send({ ok: true });
   });
 
   app.post('/auth/logout-all', authed(true), async (req, reply) => {
     await destroyAllSessions(d.db, (req as Authed).user!.id);
-    return reply.header('set-cookie', `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`).send({ ok: true });
+    return reply.header('set-cookie', clearSessionCookie(secure)).send({ ok: true });
+  });
+  // #320: a user can audit their own logins (coarse IP prefix plus user agent)
+  // and revoke a single suspicious session without signing out everywhere.
+  app.get('/auth/sessions', authed(false), async (req) => {
+    const u = (req as Authed).user!;
+    const current = (req as Authed).sessionId!;
+    const rows = await listUserSessions(d.db, u.id);
+    return ser(rows.map((r) => ({ ...r, current: r.id === current })));
+  });
+  app.delete('/auth/sessions/:id', { ...authed(true), ...mutationLimit }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!/^[0-9a-f]{64}$/.test(id)) return err(reply, 400, 'bad_request', 'invalid session id');
+    const removed = await destroyUserSession(d.db, id, (req as Authed).user!.id);
+    if (!removed.count) return err(reply, 404, 'not_found', 'no such session for this user');
+    return { ok: true };
+  });
+  // #326: per-day and per-repository AI review usage for operators.
+  app.get('/admin/ai/usage', authed(false), async (req, reply) => {
+    const u = (req as Authed).user!;
+    const isAdmin = d.adminGithubIds ? d.adminGithubIds.includes(u.githubId) : u.isAdmin;
+    if (!isAdmin) return err(reply, 403, 'forbidden', 'admins only');
+    const since = new Date(Date.now() - 30 * 86_400_000);
+    const rows = await d.db.aiReview.findMany({
+      where: { createdAt: { gte: since } },
+      include: { pr: { include: { bounties: { include: { bounty: { select: { repo: { select: { fullName: true } } } } } } } } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const totals = { reviews: rows.length, inputTokens: 0, outputTokens: 0 };
+    const perKey = new Map<string, { day: string; repo: string; reviews: number; inputTokens: number; outputTokens: number; models: string[] }>();
+    for (const r of rows) {
+      totals.inputTokens += r.inputTokens;
+      totals.outputTokens += r.outputTokens;
+      const day = r.createdAt.toISOString().slice(0, 10);
+      const repo = r.pr.bounties[0]?.bounty.repo.fullName ?? 'unlinked';
+      const key = `${day}|${repo}`;
+      const acc = perKey.get(key) ?? { day, repo, reviews: 0, inputTokens: 0, outputTokens: 0, models: [] };
+      acc.reviews += 1; acc.inputTokens += r.inputTokens; acc.outputTokens += r.outputTokens;
+      if (!acc.models.includes(r.model)) acc.models.push(r.model);
+      perKey.set(key, acc);
+    }
+    return ser({ totals, perDayPerRepo: [...perKey.values()].sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.repo.localeCompare(b.repo))) });
   });
 
   app.post('/wallet/challenge', { ...authed(true), ...mutationLimit }, async (req, reply) => {
@@ -142,6 +183,9 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   }
 
   // ---- public reads ----
+  // Bounties on private repositories are excluded from every public read (list,
+  // detail, profile and filters). We chose exclusion over redaction so that no
+  // title, repo name or criteria can leak; the maintainer still sees them on /me.
   app.get('/config', async (_req, reply) => {
     try {
       const config = await d.chain?.getConfig?.();
@@ -157,8 +201,8 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
 
   app.get('/filters', async () => {
     const [repos, tokens] = await Promise.all([
-      d.db.repo.findMany({ where: { bounties: { some: {} } }, select: { fullName: true }, orderBy: { fullName: 'asc' } }),
-      d.db.bounty.findMany({ distinct: ['token'], select: { token: true }, orderBy: { token: 'asc' } }),
+      d.db.repo.findMany({ where: { private: false, bounties: { some: {} } }, select: { fullName: true }, orderBy: { fullName: 'asc' } }),
+      d.db.bounty.findMany({ where: { repo: { is: { private: false } } }, distinct: ['token'], select: { token: true }, orderBy: { token: 'asc' } }),
     ]);
     return { statuses: ['OPEN', 'RELEASED', 'REFUNDED', 'DISPUTED'], tokens: tokens.map((x) => x.token), repositories: repos.map((x) => x.fullName) };
   });
@@ -169,6 +213,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
     const f = p.data;
     const rows = await d.db.bounty.findMany({
       where: {
+        repo: { is: { private: false } },
         ...(f.status && f.status !== 'ALL' ? { status: f.status } : f.status === 'ALL' ? {} : { status: 'OPEN' }),
         ...(f.token ? { token: f.token } : {}),
         ...(f.repo ? { repo: { fullName: f.repo } } : {}),
@@ -187,12 +232,43 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   app.get('/bounties/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     if (!/^\d{1,18}$/.test(id)) return err(reply, 404, 'not_found', 'bounty not found');
-    const b = await d.db.bounty.findUnique({
-      where: { id: BigInt(id) },
+    const b = await d.db.bounty.findFirst({
+      where: { id: BigInt(id), repo: { is: { private: false } } },
       include: { repo: { select: { fullName: true } }, prs: { include: { pr: { include: { reviews: { orderBy: { createdAt: 'desc' }, take: 1 } } } } }, payouts: true },
     });
     if (!b) return err(reply, 404, 'not_found', 'bounty not found');
-    return ser({ ...b, prs: b.prs.map((l) => l.pr) }); // the API keeps returning a flat PR list
+    // #327: expose when each review was made and for which commit, plus the
+    // PR's current head, so clients can mark a verdict stale after a force push.
+    return ser({
+      ...b,
+      prs: b.prs.map((l) => ({
+        ...l.pr,
+        headSha: l.pr.headSha,
+        reviews: l.pr.reviews.map((r) => ({
+          verdict: r.verdict, score: r.score, flags: r.flags, criteria: (r.result as { criteria?: unknown }).criteria ?? undefined,
+          summary: (r.result as { summary?: unknown }).summary ?? undefined,
+          createdAt: r.createdAt, model: r.model, headSha: r.headSha, inputTokens: r.inputTokens, outputTokens: r.outputTokens,
+        })),
+      })),
+    }); // the API keeps returning a flat PR list
+  });
+
+  app.post('/bounties/:id/dispute', { ...authed(true), ...mutationLimit }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!/^\d{1,18}$/.test(id)) return err(reply, 404, 'not_found', 'bounty not found');
+    const body = z.object({ reason: z.string().trim().min(3).max(2000) }).safeParse(req.body);
+    if (!body.success) return err(reply, 400, 'bad_request', 'a reason is required');
+    const u = (req as Authed).user!;
+    const bounty = await d.db.bounty.findUnique({ where: { id: BigInt(id) }, include: { prs: { include: { pr: true } } } });
+    if (!bounty) return err(reply, 404, 'not_found', 'bounty not found');
+    const contributor = bounty.prs.some((link) => link.pr.authorGithubId === u.githubId);
+    if (bounty.maintainerGithubId !== u.githubId && !contributor) return err(reply, 403, 'forbidden', 'only the maintainer or a linked contributor can request a dispute');
+    if (!['OPEN', 'DISPUTED'].includes(bounty.status)) return err(reply, 409, 'wrong_state', 'this bounty is no longer disputable');
+    const existing = await d.db.dispute.findFirst({ where: { bountyId: bounty.id, status: { in: ['requested', 'opened_onchain'] } } });
+    if (existing) return err(reply, 409, 'already_requested', 'a dispute is already being reviewed');
+    const dispute = await d.db.dispute.create({ data: { bountyId: bounty.id, openedByGithubId: u.githubId, reason: body.data.reason, evidence: {}, status: 'requested' } });
+    await d.db.auditLog.create({ data: { actor: `github:${u.githubId}`, action: 'dispute.requested', target: `bounty:${bounty.id}`, data: { source: 'web' } } });
+    return { id: dispute.id, status: dispute.status };
   });
 
   app.get('/me/earnings', authed(false), async (req) => {
@@ -206,14 +282,18 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   app.get('/me/funded', authed(false), async (req) => {
     const u = (req as Authed).user!;
     if (!u.wallet) return [];
-    return ser(await d.db.bounty.findMany({ where: { maintainer: u.wallet }, orderBy: { id: 'desc' } }));
+    return ser(await d.db.bounty.findMany({
+      where: { maintainer: u.wallet },
+      orderBy: { id: 'desc' },
+      include: { payouts: { where: { status: 'AWAITING_MAINTAINER' }, orderBy: { createdAt: 'desc' }, take: 1, select: { winnerAddress: true } } },
+    }));
   });
 
   app.get('/users/:login', async (req, reply) => {
     const u = await d.db.user.findFirst({ where: { githubLogin: { equals: (req.params as { login: string }).login, mode: 'insensitive' } } });
     if (!u) return err(reply, 404, 'not_found', 'user not found');
     const paid = await d.db.payout.findMany({
-      where: { winnerGithubId: u.githubId, status: 'CONFIRMED' },
+      where: { winnerGithubId: u.githubId, status: 'CONFIRMED', bounty: { is: { repo: { is: { private: false } } } } },
       include: { bounty: { select: { id: true, token: true, amount: true, feeBps: true, issueTitle: true, issueUrl: true } } },
       orderBy: { createdAt: 'desc' },
     });

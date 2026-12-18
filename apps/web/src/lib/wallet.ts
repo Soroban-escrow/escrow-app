@@ -1,5 +1,7 @@
 'use client';
 import * as freighter from './freighter';
+import { reporter } from './monitoring';
+import { withWalletStep } from './monitoring/steps';
 
 export type WalletAdapter = {
   id: string;
@@ -31,7 +33,11 @@ function active(): WalletAdapter {
 }
 
 export function selectWallet(id: string) { window.localStorage.setItem('skillescrow.wallet', id); }
-export const connect = (passphrase: string) => active().connect(passphrase);
-export const signLinkMessage = (message: string, address: string, passphrase: string) => active().signMessage(message, address, passphrase);
-export const signTx = (xdr: string, address: string, passphrase: string) => active().signTransaction(xdr, address, passphrase);
+// Each wallet step reports its own unexpected failures, tagged with the step. Errors are rethrown unchanged.
+export const connect = (passphrase: string) =>
+  withWalletStep('connect', () => active().connect(passphrase), reporter);
+export const signLinkMessage = (message: string, address: string, passphrase: string) =>
+  withWalletStep('sign', () => active().signMessage(message, address, passphrase), reporter);
+export const signTx = (xdr: string, address: string, passphrase: string) =>
+  withWalletStep('sign', () => active().signTransaction(xdr, address, passphrase), reporter);
 export { WalletUxError } from './freighter';

@@ -1,13 +1,13 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { errorText } from '@/lib/errors';
-import { connect, signTx, WalletUxError } from '@/lib/freighter';
-import { money, formatAddress, type TokenInfo } from '@/lib/api';
+import { useSignedTransaction } from '@/lib/useSignedTransaction';
+import { WalletUxError } from '@/lib/wallet-error';
+import { money, formatAddress, overdueLabel, type TokenInfo } from '@/lib/api';
 
 interface Dispute { id: string; status: string; reason: string; createdAt: string; overdue: boolean; resolutionNote: string | null; bounty: { id: string; issueTitle: string; amount: string; token: string; maintainer: string; repo: { fullName: string }; prs: { number: number; authorLogin: string; reviews: { verdict: string; score: number }[] }[] } }
 interface Payout { id: string; bountyId: string; prNumber: number; lastError: string | null; txHash: string | null }
-interface Status { indexerLedger: number | null; failedPayouts: number; waitingPayouts: number; openDisputes: number }
-const PASSPHRASE = process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE ?? 'Test SDF Network ; September 2015';
+interface Status { indexerLedger: number | null; failedPayouts: number; waitingPayouts: number; openDisputes: number; disputeReviewHours?: number }
 
 export default function Admin() {
   const [me, setMe] = useState<{ isAdmin: boolean; csrfToken: string } | null | undefined>(undefined);
@@ -17,6 +17,7 @@ export default function Admin() {
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [form, setForm] = useState<Record<string, { winner: string; bps: string; note: string }>>({});
+  const tx = useSignedTransaction({ genericError: 'Something went wrong.' });
 
   const load = useCallback(async () => {
     const j = (u: string) => fetch(`/api${u}`).then((r) => (r.ok ? r.json() : null));
@@ -33,9 +34,10 @@ export default function Admin() {
     if (!r.ok) throw new WalletUxError(errorText(j.error?.code, j.error?.message ?? 'Request failed.'));
     return j;
   }
-  async function signAndSubmit(xdr: string, address: string) {
-    const signed = await signTx(xdr, address, PASSPHRASE);
-    await call('/tx/submit', { xdr: signed, address });
+  /** The arbiter key stays in the wallet, never on the server: the API builds, the wallet signs, the API relays. */
+  async function signed(buildPath: string, buildBody: (arbiter: string) => object) {
+    const r = await tx.run({ csrfToken: me!.csrfToken, buildUrl: `/api${buildPath}`, buildBody });
+    if (!r.ok) throw new WalletUxError(r.error);
   }
   async function run(fn: () => Promise<string>) {
     setMsg(null);
@@ -44,18 +46,14 @@ export default function Admin() {
   }
 
   const openOnChain = (d: Dispute) => run(async () => {
-    const arbiter = await connect(PASSPHRASE); // the arbiter key stays in Freighter, never on the server
-    const { xdr } = await call(`/admin/disputes/${d.id}/open-onchain`, { arbiterAddress: arbiter });
-    await signAndSubmit(xdr, arbiter);
+    await signed(`/admin/disputes/${d.id}/open-onchain`, (arbiter) => ({ arbiterAddress: arbiter }));
     return 'Dispute opened on chain. Release and refund are frozen for this bounty.';
   });
   const resolve = (d: Dispute) => run(async () => {
     const f = form[d.id] ?? { winner: '', bps: '', note: '' };
     const bps = Number(f.bps);
     if (!Number.isInteger(bps) || bps < 0 || bps > 10000) throw new WalletUxError('Winner share must be 0 to 10000 basis points.');
-    const arbiter = await connect(PASSPHRASE);
-    const { xdr } = await call(`/admin/disputes/${d.id}/resolve/build`, { arbiterAddress: arbiter, winnerBps: bps, ...(bps > 0 ? { winner: f.winner } : {}), note: f.note });
-    await signAndSubmit(xdr, arbiter);
+    await signed(`/admin/disputes/${d.id}/resolve/build`, (arbiter) => ({ arbiterAddress: arbiter, winnerBps: bps, ...(bps > 0 ? { winner: f.winner } : {}), note: f.note }));
     return 'Resolution submitted. The bounty updates once it confirms.';
   });
   const reject = (d: Dispute) => run(async () => {
@@ -77,7 +75,7 @@ export default function Admin() {
       <h2>Disputes (oldest first)</h2>
       {disputes.length === 0 ? <p className="muted">No open disputes.</p> : disputes.map((d) => (
         <div key={d.id} className="card" style={d.overdue ? { borderColor: 'var(--warn)' } : undefined}>
-          <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ' · over 36 h' : ''}</span></div>
+          <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ` · ${overdueLabel(status?.disputeReviewHours)}` : ''}</span></div>
           <p className="muted">{money(d.bounty.amount, d.bounty.token, tokens)} · maintainer <code data-address={d.bounty.maintainer} title={d.bounty.maintainer}>{formatAddress(d.bounty.maintainer).display}</code></p>
           <p>Reason: {d.reason}</p>
           <p className="muted">PRs: {d.bounty.prs.map((p) => `#${p.number} ${p.authorLogin}${p.reviews[0] ? ` (AI: ${p.reviews[0].verdict} ${p.reviews[0].score})` : ''}`).join(', ') || 'none'}</p>

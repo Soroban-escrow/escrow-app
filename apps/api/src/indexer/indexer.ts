@@ -2,6 +2,7 @@ import type { rpc } from '@stellar/stellar-sdk';
 import type { Db } from '../db.js';
 import { applyEvent, type Outcome } from './apply.js';
 import { decodeEvent } from './decode.js';
+import { abortableSleep, loopDelayMs } from '../ops/loopTiming.js';
 
 export const CURSOR_ID = 'bounty_escrow';
 
@@ -127,6 +128,7 @@ export async function pollOnce(d: IndexerDeps, startLedgerFallback?: number): Pr
     const filters = [{ type: 'contract' as const, contractIds: [d.contractId] }];
     const res = await getEventsPage(d, saved, filters, startLedgerFallback);
     const applied: { bountyId: bigint; kind: string }[] = [];
+    let committedLedger = saved?.ledger ?? 0;
     await d.db.$transaction(async (tx) => {
       // follow the cursor, not just events: a quiet contract must still show an up-to-date ledger (health, lag alerts)
       let ledger = Math.max(saved?.ledger ?? 0, cursorLedger(res.cursor));
@@ -144,7 +146,9 @@ export async function pollOnce(d: IndexerDeps, startLedgerFallback?: number): Pr
         create: { id: CURSOR_ID, cursor: res.cursor, ledger },
         update: { cursor: res.cursor, ledger },
       });
+      committedLedger = ledger;
     });
+    d.log?.('indexer page committed', { ledger: committedLedger, lagLedgers: Math.max(0, res.latestLedger - committedLedger), events: res.events.length });
     for (const a of coalesceApplied(applied)) d.onApplied?.(a);
     seen += res.events.length;
     const caughtUp = cursorLedger(res.cursor) >= res.latestLedger - 1 || res.cursor === saved?.cursor;
@@ -154,12 +158,16 @@ export async function pollOnce(d: IndexerDeps, startLedgerFallback?: number): Pr
 }
 
 export async function run(d: IndexerDeps, signal: AbortSignal, intervalMs = 5000): Promise<void> {
+  // Consecutive failures stretch the wait (#85); a success resets it. Sleeps stop at shutdown (#86).
+  let consecutiveFailures = 0;
   while (!signal.aborted) {
     try {
       await pollOnce(d);
+      consecutiveFailures = 0;
     } catch (e) {
+      consecutiveFailures++;
       d.log?.('poll failed', errorMessage(e));
     }
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await abortableSleep(loopDelayMs(consecutiveFailures, intervalMs), signal);
   }
 }

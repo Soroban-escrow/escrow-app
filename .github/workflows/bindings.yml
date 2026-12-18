@@ -1,0 +1,29 @@
+name: bindings
+
+# Verifies that packages/contract-client matches the contract deployed at the id in CONTRACT.lock.json.
+# Runs on pull requests and daily, so an upgrade of the deployed contract turns this check red even
+# when the repository has no commit that day. Network trouble is a warning, not a failure.
+
+on:
+  pull_request:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-bindings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@a7e5c76f026f6df8da55e59f9e7310e4e9e84606 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 26 }
+      - name: Install Stellar CLI (pinned)
+        run: cargo install --locked stellar-cli --version 28.1.0
+      - run: pnpm install --frozen-lockfile --filter @skillescrow/contract-client...
+      - name: Compare committed bindings with the deployed contract
+        run: pnpm --filter @skillescrow/contract-client check:bindings

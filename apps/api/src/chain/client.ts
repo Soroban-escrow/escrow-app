@@ -1,11 +1,17 @@
 import { Client, type Bounty, type Config, type TokenLimits } from '@skillescrow/contract-client';
-import { Address, rpc, TransactionBuilder, Transaction } from '@stellar/stellar-sdk';
-import { SubmitTxError } from './errors.js';
+import { rpc, TransactionBuilder, Transaction } from '@stellar/stellar-sdk';
 
 export interface ChainConfig {
   rpcUrl: string;
   networkPassphrase: string;
   contractId: string;
+}
+
+export async function assertRpcNetworkPassphrase(server: Pick<rpc.Server, 'getNetwork'>, expected: string): Promise<void> {
+  const network = await server.getNetwork();
+  if (network.passphrase !== expected) {
+    throw new Error(`Stellar network passphrase mismatch: configured ${JSON.stringify(expected)}, RPC reports ${JSON.stringify(network.passphrase)}`);
+  }
 }
 
 const SUBMIT_RETRY_ATTEMPTS = 3;

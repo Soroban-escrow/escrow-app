@@ -42,9 +42,18 @@ describe('runPrReview', () => {
     await pr(500n, 3);
     expect(await runPrReview(deps(), 500n)).toBe('reviewed');
     const r = await db.aiReview.findFirstOrThrow();
-    expect(r).toMatchObject({ verdict: 'partially_meets', score: 62, model: 'test-model', inputTokens: 100 });
+    expect(r).toMatchObject({ verdict: 'partially_meets', score: 62, model: 'test-model', inputTokens: 100, promptVersion: '2026-11-02', bountyId: 1n });
     expect(r.commentId).toBe(901n);
     expect(posted).toEqual(['#3 **Verdict:** Partially meets (score 62) · Rank 1 of 1 on this bounty']);
+  });
+  it('reviews every open bounty linked to the same PR', async () => {
+    await db.bounty.create({ data: { id: 2n, repoId: 100n, issueNumber: 8, issueTitle: 'Second', issueUrl: '', criteria: ['documentation'], maintainer: 'GM', token: 'C', amount: '1', feeBps: 300, deadline: new Date(), relayerAllowed: true, status: 'OPEN', fundTx: 't2', createdAt: new Date() } });
+    await pr(500n, 3);
+    await db.pullRequestBounty.create({ data: { prId: 500n, bountyId: 2n } });
+    expect(await runPrReview(deps(), 500n)).toBe('reviewed');
+    expect(modelCalls).toHaveLength(2);
+    expect(await db.aiReview.count({ where: { prId: 500n } })).toBe(2);
+    expect(posted).toHaveLength(1);
   });
   it('is cached by head sha; a new push edits the same comment instead of posting another', async () => {
     await pr(500n, 3);
@@ -83,6 +92,12 @@ describe('runPrReview', () => {
     await pr(501n, 4);
     expect(await runPrReview(deps({ maxPerRepoPerDay: 2 }), 501n)).toBe('rate_limited');
     expect(modelCalls).toHaveLength(2);
+  });
+  it('enforces the global daily token budget before calling the model', async () => {
+    await pr(500n, 3);
+    await db.aiReview.create({ data: { prId: 500n, bountyId: 1n, headSha: 'old', model: 'test-model', promptVersion: 'old', verdict: 'needs_human', score: 0, result: {}, flags: [], inputTokens: 90, outputTokens: 10 } });
+    expect(await runPrReview(deps({ maxTokensPerDay: 100 } ), 500n)).toBe('rate_limited');
+    expect(modelCalls).toHaveLength(0);
   });
   it('a model that returns invalid output twice ends as needs_human', async () => {
     await pr(500n, 3);

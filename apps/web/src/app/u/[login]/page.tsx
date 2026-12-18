@@ -12,7 +12,7 @@ export default async function Profile({ params }: { params: Promise<{ login: str
       paidCount: number;
       firstPayoutAt: string | null;
     }>(`/users/${encodeURIComponent(normalized)}`),
-    apiGet<{ tokens: TokenInfo[] }>('/config'),
+    apiGet<{ tokens: TokenInfo[] }>('/config', 'public'),
   ]);
   if (!u) notFound();
   return (

@@ -8,6 +8,8 @@
 ## Running the processes
 - API: `pnpm --filter @skillescrow/api dev` (needs Postgres, Redis). Worker: `pnpm --filter @skillescrow/api worker` (indexer, webhook consumer, relayer when `RELAYER_SECRET` is set, alerts, reminders).
 - Alerts go to `ALERT_WEBHOOK_URL` (once per message per hour).
+- Set `INDEXER_LAG_ALERT_LEDGERS` (default 60) and `INDEXER_LAG_ALERT_MINUTES` (default 5) on the worker. It checks every minute and alerts only after lag stays above the threshold for the full duration.
+- Set `METRICS_TOKEN` (at least 16 characters) on the API to enable `GET /metrics`. Scrape with `Authorization: Bearer <token>`; `indexer_lag_ledgers` is omitted until the first cursor is saved.
 - Health probes (API):
   - `GET /livez` is **liveness**. It checks the process only (always 200 while the server is up) and is not rate limited. Use it for restart decisions; an RPC blip or a lagging indexer must never restart a healthy API.
   - `GET /readyz` is **readiness**. It runs the dependency checks and returns 503 when the DB, RPC or Redis is down or the indexer is over 60 ledgers behind. Use it for traffic routing and alerting, never for restarts.
@@ -15,6 +17,28 @@
   - `render.yaml` defines only the worker, which serves no HTTP, so it has no health check path. If the API is ever run as a Render web service, set `healthCheckPath: /livez`.
 - Retry a failed payout from the admin page only when no tx hash is stored; otherwise verify the hash on chain first.
 - Web: `API_INTERNAL_URL` is baked in at `next build`; rebuild when it changes.
+
+## Prometheus metrics (issue #105)
+
+The API serves `GET /metrics` in Prometheus text exposition format. It is **disabled** (HTTP 503) until a dedicated, randomly generated `METRICS_TOKEN` of at least 32 characters is configured **on the API process**. Never reuse session, webhook, or GitHub credentials for this purpose. Requests without the matching `Authorization: Bearer <token>` header return HTTP 401; the token must never appear in URL query strings.
+
+Example (replace the placeholder with a secret loaded from a protected environment):
+
+```sh
+curl -fsS -H "Authorization: Bearer ${METRICS_TOKEN}" http://localhost:3001/metrics
+```
+
+Configure a protected Prometheus scrape job with an `authorization` bearer credential from your secrets manager. Restrict ingress to monitoring infrastructure, require HTTPS in production, and do **not** publish the endpoint through a publicly accessible token-less reverse proxy.
+
+Metrics exposed:
+- `skillescrow_indexer_lag_ledgers` (gauge): latest Soroban ledger minus the persisted `bounty_escrow` cursor; absent before the first cursor is created. `skillescrow_indexer_cursor_available` disambiguates unknown lag from zero lag.
+- `skillescrow_payouts{status=...}` (gauge): live database counts for every payout state.
+- `skillescrow_queue_jobs{queue=...,state=...}` (gauge): BullMQ waiting, active, delayed, and failed jobs for webhook and AI-review queues; no approximate local-process counters.
+- `skillescrow_webhook_jobs_total{result=...}` (counter): worker attempts classified as success, ignored, or error.
+- `skillescrow_ai_reviews_total{outcome=...}` (counter): review worker outcomes (`reviewed`, `cached`, `draft`, `closed`, `rate_limited`, `no_bounty`, `no_pr`, or `error`).
+- `skillescrow_ai_review_verdicts{verdict=...}` (gauge): persisted review verdict distribution.
+
+The API reads counters written by the worker to a Redis hash (`skillescrow:metrics:jobs:v1`). Counters start at zero when this feature is deployed; a Redis flush/restore without persistence resets them, and Prometheus treats that as a counter reset. Retries count as **attempts**, not distinct deliveries. DB gauges persist across restarts. Scrapes fail with HTTP 503 when DB, Redis, or the Stellar RPC cannot be queried, rather than returning a misleading partial snapshot. Metrics labels use fixed enums only: no wallets, PR numbers, tx hashes, or other high-cardinality values are exported.
 
 ## Recovering missed GitHub webhooks
 1. **Redeliver individual failed deliveries:**
@@ -54,7 +78,7 @@
 - **When to escalate:** If multiple payouts fail with contract errors (`InvalidStatus`, authorization errors) or repeated RPC errors.
 
 ### <a id="alert-indexer-lag"></a>`Indexer is <N> ledgers behind`
-- **What it means:** `latestLedger - IndexerCursor.ledger > 60` (~5 minutes behind chain tip).
+- **What it means:** `latestLedger - IndexerCursor.ledger` stayed above `INDEXER_LAG_ALERT_LEDGERS` for `INDEXER_LAG_ALERT_MINUTES`. The defaults are 60 ledgers for 5 minutes.
 - **Likely causes:** Worker process stopped/crashed, Stellar RPC rate limiting or downtime, or cursor fell outside RPC retention.
 - **First actions:** Check worker logs and RPC health (`GET /health`). Restart the worker if stopped; if the cursor is outside retention, the indexer replays from the last stored ledger and alerts with the skipped ledger gap (see below).
 - **When to escalate:** If lag continues growing despite a healthy worker and reachable RPC.

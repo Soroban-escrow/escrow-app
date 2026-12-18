@@ -11,11 +11,51 @@ export const SESSION_MAX_AGE_SECONDS = DAYS * 86400;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 
 /** Session ids are stored hashed: a leaked table is not a set of logins. */
-export async function createSession(db: Db, userId: string, now = new Date()) {
+export interface SessionOrigin {
+  /** Raw request IP; only a coarse prefix is ever stored (#320). */
+  ip?: string;
+  /** Raw request user agent; trimmed and length-capped before storage (#320). */
+  userAgent?: string;
+}
+
+/** IPv4 keeps /16, IPv6 keeps the first four hextets, anything else is capped. */
+export function coarseIpPrefix(ip: string | undefined): string {
+  const raw = (ip ?? '').trim();
+  if (!raw) return '';
+  if (raw.includes(':')) {
+    const parts = raw.replace(/%.+$/, '').split(':');
+    return `${parts.slice(0, 4).join(':')}::`;
+  }
+  const octets = raw.split('.');
+  if (octets.length === 4) return `${octets[0]}.${octets[1]}.x.x`;
+  return raw.slice(0, 64);
+}
+
+export async function createSession(db: Db, userId: string, now = new Date(), origin?: SessionOrigin) {
   const id = randomBytes(32).toString('hex');
-  await db.session.create({ data: { id: hash(id), userId, expiresAt: new Date(now.getTime() + SESSION_LIFETIME_MS) } });
+  await db.session.create({
+    data: {
+      id: hash(id), userId,
+      expiresAt: new Date(now.getTime() + SESSION_LIFETIME_MS),
+      ipPrefix: coarseIpPrefix(origin?.ip),
+      userAgent: (origin?.userAgent ?? '').trim().slice(0, 200),
+    },
+  });
   return { id, maxAgeSeconds: SESSION_MAX_AGE_SECONDS };
 }
+
+/** Sessions of one user, newest first, with the coarse login context (#320). */
+export async function listUserSessions(db: Db, userId: string) {
+  return db.session.findMany({
+    where: { userId },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, createdAt: true, expiresAt: true, ipPrefix: true, userAgent: true },
+  });
+}
+
+/** Revokes one stored session id, but only when it belongs to the user (#320). */
+export const destroyUserSession = (db: Db, id: string, userId: string) =>
+  db.session.deleteMany({ where: { id, userId } });
 
 export async function getSessionUser(db: Db, id: string | undefined, now = new Date()) {
   if (!id || !/^[0-9a-f]{64}$/.test(id)) return null;

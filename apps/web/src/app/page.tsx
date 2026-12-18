@@ -10,7 +10,7 @@ const mapStatus = (s?: string) => ({ open: 'OPEN', paid: 'RELEASED', refunded: '
 export default async function Home({ searchParams }: { searchParams: Promise<Search> }) {
   const sp = await searchParams;
   const [config, filters] = await Promise.all([
-    apiGet<Config>('/config'), apiGet<Filters>('/filters'),
+    apiGet<Config>('/config', 'public'), apiGet<Filters>('/filters', 'public'),
   ]);
   const configuredTokens = config?.tokens ?? [];
   // Legacy deployment values remain a fallback while API configuration rolls out.
@@ -36,7 +36,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Sea
   if (sp.status) qs.set('status', mapStatus(sp.status));
   if (sp.cursor) qs.set('cursor', sp.cursor);
   if (minAmount) qs.set('minAmount', minAmount);
-  const data = await apiGet<{ items: BountySummary[]; nextCursor: string | null }>(`/bounties?${qs}`);
+  const data = await apiGet<{ items: BountySummary[]; nextCursor: string | null }>(`/bounties?${qs}`, 'public');
   const filtered = Boolean(sp.q || sp.minAmount || sp.token || sp.repo || (sp.status && sp.status !== 'open'));
   const items = data?.items ?? [];
   const history = sp.history ? sp.history.split(',').filter(Boolean) : [];

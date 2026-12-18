@@ -56,6 +56,11 @@ Check formatting:
 pnpm format-check
 ```
 
+Dependency security checks run in CI with `pnpm audit --prod --audit-level=high`.
+The weekly scheduled workflow is the source of truth for newly disclosed issues. Any temporary exception must be added to `.pnpm-audit-allowlist.json` with the advisory identifier, affected dependency, maintainer-approved reason, and ISO expiry date; expired entries must be removed rather than renewed silently.
+
+The Dockerfile pins both Node base stages by digest. Dependabot opens weekly digest updates for the Docker ecosystem; review the tag comment and rebuild the image before merging. Local Compose runs the API with a read-only root filesystem, a writable `/tmp` tmpfs, dropped capabilities, and `no-new-privileges`.
+
 ## Architecture Principles
 
 ### Chain is Truth, AI is Advisory

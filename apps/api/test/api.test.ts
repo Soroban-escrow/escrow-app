@@ -1,5 +1,6 @@
 import { Keypair } from '@stellar/stellar-sdk';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { clearSessionCookie } from '../src/auth/github-login.js';
 import { sep53Hash } from '../src/auth/wallet.js';
 import { createSession } from '../src/auth/session.js';
 import { loadConfig } from '../src/config.js';
@@ -13,7 +14,7 @@ const cfg = loadConfig({ DATABASE_URL: 'x', BOUNTY_CONTRACT_ID: 'CCEKBPYCWKNTXIQ
 
 let linked: bigint[];
 const app = async (overrides: Partial<ApiDeps> = {}) =>
-  buildServer(cfg, { insert: async () => true, enqueue: async () => {} }, {
+  buildServer(cfg, { insert: async () => true, remove: async () => {}, enqueue: async () => {} }, {
     db,
     csrfSecret: cfg.CSRF_SECRET,
     onWalletLinked: async (g) => void linked.push(g),
@@ -53,6 +54,17 @@ describe('auth and CSRF', () => {
     expect((await a.inject('/auth/me')).statusCode).toBe(401);
     expect((await a.inject({ url: '/auth/me', headers: { cookie: 'se_session=nothex' } })).statusCode).toBe(401);
   });
+  it('reads the session cookie next to cookies whose values contain = (#163)', async () => {
+    const a = await app();
+    const { cookie } = await login();
+    const sid = cookie.split('=')[1]!;
+    // Before #163, `split('=')` cut base64 values and a later duplicate could
+    // replace the session; both must leave the real session readable.
+    const headers = { cookie: `oauth=YWJjZA==; theme=a=b; se_session=${sid}; se_session=${'f'.repeat(64)}` };
+    const me = await a.inject({ url: '/auth/me', headers });
+    expect(me.statusCode).toBe(200);
+    expect(me.json().login).toBe('alice');
+  });
   it('returns the profile and a CSRF token; expired sessions are refused', async () => {
     const a = await app();
     const { u, cookie } = await login();
@@ -77,6 +89,18 @@ describe('auth and CSRF', () => {
     const t = await csrf(a, cookie);
     expect((await a.inject({ method: 'POST', url: '/auth/logout', headers: { cookie, 'x-csrf-token': t } })).statusCode).toBe(200);
     expect((await a.inject({ url: '/auth/me', headers: { cookie } })).statusCode).toBe(401);
+  });
+  it('logout clears the session cookie with the same Secure flag the login set (#167)', async () => {
+    const loginDeps = { db, clientId: 'Iv1.test', clientSecret: 'shh', callbackUrl: 'https://api.example.test/auth/callback', webUrl: 'https://example.test', secret: 's'.repeat(32), adminGithubIds: [] };
+    const a = await app({ login: loginDeps });
+    // each logout destroys its session, so each route gets a fresh one
+    for (const [url, n] of [['/auth/logout', 1n], ['/auth/logout-all', 2n]] as const) {
+      const { cookie } = await login(`user${n}`, n);
+      const t = await csrf(a, cookie);
+      const r = await a.inject({ method: 'POST', url, headers: { cookie, 'x-csrf-token': t } });
+      expect(r.statusCode).toBe(200);
+      expect(r.headers['set-cookie']).toBe(clearSessionCookie(true));
+    }
   });
 });
 
@@ -159,7 +183,7 @@ describe('public reads', () => {
     expect((await a.inject('/filters')).json()).toEqual({ statuses: ['OPEN', 'RELEASED', 'REFUNDED', 'DISPUTED'], tokens: ['TOKEN_A', 'TOKEN_B'], repositories: ['o/Other', 'o/Repo'] });
   });
   it('publishes live contract fee and token precision and limits', async () => {
-    const a = await buildServer(cfg, { insert: async () => true, enqueue: async () => {} }, {
+    const a = await buildServer(cfg, { insert: async () => true, remove: async () => {}, enqueue: async () => {} }, {
       db, csrfSecret: cfg.CSRF_SECRET, tokens: [{ address: 'TOKEN_A', symbol: 'USD6', decimals: 6 }],
       chain: {
         getConfig: async () => ({ fee_bps: 275, grace_secs: 3600n, min_duration_secs: 86400n, max_duration_secs: 2592000n }),
@@ -203,6 +227,59 @@ describe('public reads', () => {
     expect(empty.paidCount).toBe(0);
     expect(empty.firstPayoutAt).toBeNull();
     expect((await a.inject('/users/nobody')).statusCode).toBe(404);
+  });
+});
+
+describe('private repositories', () => {
+  it('excludes private-repo bounties from public reads, but keeps them visible to the maintainer', async () => {
+    const a = await app();
+    await db.repo.create({ data: { id: 102n, installationId: 1n, fullName: 'o/Secret', private: true } });
+    await bounty(1n, { token: 'PUBLIC_TOKEN' });
+    await db.bounty.create({ data: {
+      id: 2n, repoId: 102n, issueNumber: 2, issueTitle: 'Secret issue', issueUrl: '',
+      criteria: ['secret criteria'], maintainer: 'GMAINTAINER', token: 'SECRET_TOKEN',
+      amount: '9000', feeBps: 300, deadline: new Date(2030, 0, 2), relayerAllowed: true,
+      status: 'OPEN', fundTx: 't', createdAt: new Date(),
+    } });
+
+    // list and filters do not disclose the private repo or its token
+    const list = (await a.inject('/bounties?status=ALL')).json();
+    expect(list.items.map((x: { id: string }) => x.id)).toEqual(['1']);
+    expect((await a.inject('/bounties?q=secret')).json().items).toHaveLength(0);
+    const filters = (await a.inject('/filters')).json();
+    expect(filters.repositories).toEqual(['o/Repo']);
+    expect(filters.tokens).toEqual(['PUBLIC_TOKEN']);
+
+    // detail is a 404, indistinguishable from a missing bounty
+    expect((await a.inject('/bounties/2')).statusCode).toBe(404);
+    expect((await a.inject('/bounties/1')).statusCode).toBe(200);
+
+    // the public profile omits payouts from private bounties
+    const winner = await login('winner', 99n);
+    await db.payout.create({ data: { bountyId: 1n, prNumber: 1, winnerGithubId: winner.u.githubId, status: 'CONFIRMED', idempotencyKey: 'public', txHash: 'PUB' } });
+    await db.payout.create({ data: { bountyId: 2n, prNumber: 2, winnerGithubId: winner.u.githubId, status: 'CONFIRMED', idempotencyKey: 'private', txHash: 'PRIV' } });
+    const profile = (await a.inject('/users/WINNER')).json();
+    expect(profile.paid).toHaveLength(1);
+    expect(profile.paid[0].txHash).toBe('PUB');
+
+    // the maintainer still sees the private bounty on /me
+    const maintainer = await db.user.create({ data: { githubId: 77n, githubLogin: 'maintainer', wallet: 'GMAINTAINER' } });
+    const session = await createSession(db, maintainer.id);
+    const funded = (await a.inject({ url: '/me/funded', headers: { cookie: `se_session=${session.id}` } })).json();
+    expect(funded.map((x: { id: string }) => x.id)).toEqual(['2']);
+  });
+});
+
+describe('maintainer reads', () => {
+  it('exposes the pending payout recipient so the web app can confirm a release', async () => {
+    const a = await app();
+    await bounty(1n);
+    const maintainer = await db.user.create({ data: { githubId: 78n, githubLogin: 'maint', wallet: 'GM' } });
+    const winner = await db.user.create({ data: { githubId: 79n, githubLogin: 'winner' } });
+    await db.payout.create({ data: { bountyId: 1n, prNumber: 7, winnerGithubId: winner.githubId, winnerAddress: 'GWINNER', status: 'AWAITING_MAINTAINER', idempotencyKey: 'pending-release' } });
+    const session = await createSession(db, maintainer.id);
+    const funded = (await a.inject({ url: '/me/funded', headers: { cookie: `se_session=${session.id}` } })).json();
+    expect(funded[0].payouts[0].winnerAddress).toBe('GWINNER');
   });
 });
 

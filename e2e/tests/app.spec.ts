@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import pg from 'pg';
 import { E2E_DB } from '../playwright.config.js';
 import { FAKE_ADDRESS, installFakeWallet, mockConfig, TEST_PASSPHRASE } from '../fake-wallet.js';
@@ -9,6 +10,51 @@ const signIn = (page: Page, who: 'user' | 'admin') =>
   page.context().addCookies([{ name: 'se_session', value: sessions()[who], url: 'http://localhost:3100' }]);
 const noSideScroll = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+test.describe('accessible status and contrast', () => {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`status badges and muted text meet AA contrast in ${colorScheme} mode`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      for (const path of ['/', '/b/1', '/b/4', '/b/5', '/b/6', '/b/7', '/docs']) {
+        await page.goto(path);
+        const result = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+        expect(result.violations, `${path}: ${result.violations.map((v) => v.description).join(', ')}`).toEqual([]);
+      }
+      await page.goto('/b/1');
+      await page.locator('main').evaluate((main) => {
+        const fixture = document.createElement('div');
+        fixture.className = 'card';
+        fixture.innerHTML = [
+          '<span class="muted">Muted text on a card</span>',
+          '<span class="badge">Default badge</span>',
+          '<span class="badge verdict likely_meets">Likely meets</span>',
+          '<span class="badge verdict partially_meets">Partially meets</span>',
+          '<span class="badge verdict does_not_meet">Does not meet</span>',
+          '<span class="badge verdict needs_human">Needs a human</span>',
+        ].join(' ');
+        main.append(fixture);
+      });
+      const badges = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+      expect(badges.violations, `badge samples: ${badges.violations.map((v) => v.description).join(', ')}`).toEqual([]);
+    });
+  }
+
+  test('reduced motion keeps the current step visible without transitions', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/b/1');
+    const current = page.locator('.steps li[aria-current="step"]');
+    await expect(current).toHaveText('In review');
+    await expect(page.locator('.steps li.done')).toHaveCount(2);
+    await page.goto('/');
+    const duration = await page.locator('.br-amount').first().evaluate((el) => getComputedStyle(el).transitionDuration);
+    expect(duration.split(',').every((part) => parseFloat(part) < 0.001)).toBe(true);
+    const motion = await page.locator('.br-amount').first().evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { animationName: style.animationName, transitionProperty: style.transitionProperty };
+    });
+    expect(motion).toEqual({ animationName: 'none', transitionProperty: 'none' });
+  });
+});
 
 test.describe('public pages', () => {
   test('home lists open bounties, newest first, with amounts and PR counts', async ({ page }) => {
@@ -208,7 +254,7 @@ test.describe('admin', () => {
 });
 
 const fakeMe = (over: object = {}) => ({ id: 'u55', login: 'maint', wallet: null, isAdmin: false, csrfToken: 'csrf-scripted', ...over });
-const fakeDispute = (status: 'REQUESTED' | 'OPENED_ONCHAIN') => ({ id: 'disputeaaaaaaaaaa1', status, reason: 'Merged PR was not paid', createdAt: new Date().toISOString(), overdue: true, resolutionNote: null, bounty: { id: '3', issueTitle: 'Fix flaky CI', amount: '250000000', token: 'CUSDCE2E', maintainer: FAKE_ADDRESS, repo: { fullName: 'acme/gadgets' }, prs: [] } });
+const fakeDispute = (status: 'requested' | 'opened_onchain') => ({ id: 'disputeaaaaaaaaaa1', status, reason: 'Merged PR was not paid', createdAt: new Date().toISOString(), overdue: true, resolutionNote: null, bounty: { id: '3', issueTitle: 'Fix flaky CI', amount: '250000000', token: 'CUSDCE2E', maintainer: FAKE_ADDRESS, repo: { fullName: 'acme/gadgets' }, prs: [] } });
 const fakeStatus = { indexerLedger: 1, failedPayouts: 0, waitingPayouts: 0, openDisputes: 1 };
 
 test.describe('scripted Freighter signed flows', () => {
@@ -290,18 +336,47 @@ test.describe('scripted Freighter signed flows', () => {
   });
 
   for (const action of ['release', 'refund'] as const) {
+    const label = action === 'release' ? 'Release' : 'Refund';
     test(`signs and submits a maintainer ${action} with CSRF protection`, async ({ page }) => {
       await installFakeWallet(page); await mockConfig(page);
       await page.route('**/api/auth/me', (r) => r.fulfill({ json: fakeMe({ wallet: FAKE_ADDRESS }) }));
-      await page.route('**/api/me/funded', (r) => r.fulfill({ json: [{ id: '1', issueTitle: 'Bounty one', amount: '500000000', token: 'CUSDCE2E', status: 'OPEN', deadline: new Date().toISOString() }] }));
+      // Refunds are only offered once the upstream grace window has passed.
+      const deadline = action === 'refund' ? new Date(Date.now() - 4 * 864e5).toISOString() : new Date().toISOString();
+      await page.route('**/api/me/funded', (r) => r.fulfill({ json: [{ id: '1', issueTitle: 'Bounty one', amount: '500000000', token: 'CUSDCE2E', status: 'OPEN', deadline }] }));
       let signedXdr: unknown, csrfHeader: string | undefined;
       await page.route(`**/api/bounties/1/${action}/build`, (r) => r.fulfill({ json: { xdr: `unsigned-${action}-xdr` } }));
       await page.route('**/api/tx/submit', (r) => { signedXdr = r.request().postDataJSON().xdr; csrfHeader = r.request().headers()['x-csrf-token']; return r.fulfill({ json: { hash: 'tx' } }); });
-      await page.goto('/me'); await page.getByRole('button', { name: action === 'release' ? 'Release' : 'Refund' }).click();
-      await expect(page.getByRole('status')).toContainText(action === 'release' ? 'Release submitted.' : 'Refund submitted.');
+      await page.goto('/me');
+      await page.getByRole('button', { name: label }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toContainText('50.00 USDC');
+      await expect(dialog).toContainText(action === 'release' ? 'to the winning PR author' : 'refund');
+      await expect(dialog).toContainText('irreversible');
+      await dialog.getByRole('button', { name: `Confirm ${label}` }).click();
+      await expect(page.getByRole('status')).toContainText(`${label} submitted.`);
       expect(signedXdr).toBe(`signed:unsigned-${action}-xdr`); expect(csrfHeader).toBe('csrf-scripted');
     });
   }
+
+  test('confirmation dialog traps focus and cancels with Escape without signing', async ({ page }) => {
+    await installFakeWallet(page); await mockConfig(page);
+    await page.route('**/api/auth/me', (r) => r.fulfill({ json: fakeMe({ wallet: FAKE_ADDRESS }) }));
+    await page.route('**/api/me/funded', (r) => r.fulfill({ json: [{ id: '1', issueTitle: 'Bounty one', amount: '500000000', token: 'CUSDCE2E', status: 'OPEN', deadline: new Date().toISOString(), winnerAddress: 'GWINNER' }] }));
+    let built = false;
+    await page.route('**/api/bounties/1/release/build', (r) => { built = true; return r.fulfill({ json: { xdr: 'x' } }); });
+    await page.goto('/me');
+    await page.getByRole('button', { name: 'Release' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('GWINNER');
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(dialog.getByRole('button', { name: 'Confirm Release' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    expect(built).toBe(false);
+  });
 
   test('opens a dispute on chain using the scripted arbiter wallet', async ({ page }) => {
     await installFakeWallet(page); await mockConfig(page);

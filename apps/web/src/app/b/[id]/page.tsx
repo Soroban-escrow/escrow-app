@@ -1,8 +1,15 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
 import { apiGet, apiGetResult, daysLeft, explorerTx, money, type TokenInfo } from '@/lib/api';
+import { bountyMetadata, type BountyMetaFields } from '@/lib/bounty-metadata';
+import { CopyButton } from '@/components/CopyButton';
+import { WalletReminder } from '@/components/WalletReminder';
+import { Deadline } from './deadline';
+import DisputeRequest from './DisputeRequest';
 
-interface Review { verdict: string; score: number; flags: string[] }
+interface CriterionReview { criterion: string; status: 'met' | 'partial' | 'not_met' | 'unclear'; evidence: string; derived?: boolean }
+interface Review { verdict: string; score: number; flags: string[]; criteria?: CriterionReview[]; summary?: string }
 interface Detail {
   id: string; issueNumber: number; issueTitle: string; issueUrl: string; amount: string; token: string; status: string;
   deadline: string; maintainer: string; criteria: string[]; relayerAllowed: boolean; feeBps: number; repo: { fullName: string };
@@ -24,6 +31,11 @@ const NOTICE: Record<string, string> = {
   RESOLVED: 'An arbiter resolved a dispute on this bounty and split the funds.',
 };
 
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const { id } = await params;
+  return bountyMetadata(id, await apiGetResult<BountyMetaFields>(`/bounties/${encodeURIComponent(id)}`, 'public'));
+}
+
 /** How far along the funded → paid path this bounty is: steps done, and which one is current. */
 function progress(b: Detail): number {
   if (b.status === 'RELEASED') return 4;
@@ -43,30 +55,35 @@ function stepper(b: Detail): { steps: readonly string[]; done: number; active: b
 
 export default async function Bounty({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const response = await apiGetResult<Detail>(`/bounties/${encodeURIComponent(id)}`);
+  const [response, config] = await Promise.all([
+    apiGetResult<Detail>(`/bounties/${encodeURIComponent(id)}`, 'public'),
+    apiGet<{ tokens: TokenInfo[] }>('/config', 'public'),
+  ]);
   if (response.kind === 'not_found') notFound();
   if (response.kind === 'unavailable') return <><h1>Temporarily unavailable</h1><p className="muted">The bounty service is unavailable. This is not a missing page; please retry shortly.</p></>;
   const b = response.data;
-  const config = await apiGet<{ tokens: TokenInfo[] }>('/config');
+  const tokens: TokenInfo[] = config?.tokens ?? [];
   const prs = [...b.prs].sort((x, y) => {
     const rx = x.reviews[0], ry = y.reviews[0];
     return (ORDER.indexOf(rx?.verdict ?? 'needs_human') - ORDER.indexOf(ry?.verdict ?? 'needs_human')) || ((ry?.score ?? 0) - (rx?.score ?? 0));
   });
   const { steps: stepSet, done: stepDone, active: stepActive } = stepper(b);
-  const deadline = new Date(b.deadline);
 
   return (
     <>
+      {response.stale ? (
+        <p role="status" className="muted">Data may be out of date. The bounty service is slow to respond, so this page shows its last good copy.</p>
+      ) : null}
       <p className="crumbs"><Link href="/">Bounties</Link> / {b.repo.fullName} / #{b.issueNumber}</p>
       <h1 className="title">{b.issueTitle || `Issue #${b.issueNumber}`}</h1>
 
       <div className="hero-amount">
-        <span className={`big${b.status === 'OPEN' ? ' locked' : ''}`} title={config?.tokens.some((t) => t.address === b.token) ? undefined : `Unknown token ${b.token}`}>{money(b.amount, b.token, config?.tokens)}</span>
+        <span className={`big${b.status === 'OPEN' ? ' locked' : ''}`} title={tokens.some((t) => t.address === b.token) ? undefined : `Unknown token ${b.token}`}>{money(b.amount, b.token, tokens)}</span>
         <span className={`status ${b.status.toLowerCase()}`}>{b.status === 'RELEASED' ? 'Paid' : b.status.toLowerCase()}</span>
       </div>
 
       <dl className="facts">
-        <div><dt>Deadline</dt><dd>{deadline.toISOString().slice(0, 10)}</dd></div>
+        <div><dt>Deadline</dt><dd><Deadline iso={b.deadline} /></dd></div>
         <div><dt>Time left</dt><dd>{daysLeft(b.deadline)}</dd></div>
         <div><dt>Release on merge</dt><dd>{b.relayerAllowed ? 'automatic' : 'maintainer signs'}</dd></div>
         <div><dt>Fee</dt><dd>{b.feeBps / 100}% of payout</dd></div>
@@ -90,11 +107,17 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
         ))}
       </ol>
       {NOTICE[b.status] && <p className="notice">{NOTICE[b.status]}</p>}
+      {(b.status === 'OPEN' || b.status === 'DISPUTED') && <DisputeRequest bountyId={b.id} />}
+
+      <WalletReminder prAuthors={b.prs.map((p) => p.authorLogin)} />
 
       {b.criteria.length > 0 && (
         <>
           <h2>Acceptance criteria</h2>
-          <ol className="criteria">{b.criteria.map((c, i) => <li key={i}>{c}</li>)}</ol>
+          <ol className="criteria">{b.criteria.map((c, i) => {
+            const reviews = b.prs.flatMap((p) => p.reviews[0]?.criteria ?? []).filter((r) => r.criterion === c);
+            return <li key={i}><span><span>{c}</span>{reviews.length > 0 && <span className="criterion-reviews" aria-label={`AI review results for criterion ${i + 1}`}>{reviews.map((r, n) => <span className={`criterion-result ${r.status}`} key={`${r.status}-${n}`}><strong>{r.status.replace('_', ' ')}</strong>: {r.evidence}</span>)}</span>}</span></li>;
+          })}</ol>
         </>
       )}
 
@@ -131,7 +154,12 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
           {b.payouts.map((p, i) => (
             <li key={i}>
               <span>PR #{p.prNumber}: {PAYOUT[p.status] ?? p.status}</span>
-              {p.txHash && <a className="mono" href={explorerTx(p.txHash)} rel="noreferrer noopener">tx {p.txHash.slice(0, 8)}… ↗</a>}
+              {p.txHash && (
+                <span>
+                  <a className="mono" href={explorerTx(p.txHash)} rel="noreferrer noopener" title={p.txHash}>tx {p.txHash.slice(0, 8)}… ↗</a>
+                  <CopyButton value={p.txHash} label={`transaction hash for PR #${p.prNumber}`} />
+                </span>
+              )}
             </li>
           ))}
         </ul>

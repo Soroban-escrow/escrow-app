@@ -25,5 +25,24 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    build: .
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TMPDIR: /tmp
+    ports:
+      - "3001:3001"
+
 volumes:
   pgdata:
