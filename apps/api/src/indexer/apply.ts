@@ -21,7 +21,7 @@ export function isStaleEventId(lastEventId: string | null | undefined, eventId: 
   };
   const last = parse(lastEventId);
   const next = parse(eventId);
-  if (!last || !next) return lastEventId >= eventId;
+  if (!last || !next) throw new Error(`unparseable indexer event id: ${!last ? lastEventId : eventId}`);
   if (last[0] !== next[0]) return last[0] > next[0];
   return last[1] >= next[1];
 }
@@ -107,6 +107,17 @@ export async function applyEvent(tx: Prisma.TransactionClient, ev: ChainEvent, m
   const b = await tx.bounty.findUnique({ where: { id: ev.id } });
   if (!b) return 'untracked';
   if (isStaleEventId(b.lastEventId, meta.eventId)) return 'stale';
+
+  if (ev.kind === 'released_split' || ev.kind === 'claimed') {
+    await tx.bountyRecipient.upsert({
+      where: { eventId: meta.eventId },
+      create: { bountyId: b.id, address: ev.winner, amount: ev.amount.toString(), claimed: ev.kind === 'claimed', eventId: meta.eventId },
+      update: { claimed: ev.kind === 'claimed' ? true : undefined, amount: ev.amount.toString() },
+    });
+    await tx.bounty.update({ where: { id: b.id }, data: { lastEventId: meta.eventId, status: 'RELEASED', winnerAddress: ev.winner, closeTx: meta.txHash } });
+    await tx.payout.updateMany({ where: { bountyId: b.id, status: { in: ['QUEUED', 'SUBMITTED', 'AWAITING_MAINTAINER'] } }, data: { status: 'CONFIRMED', txHash: meta.txHash } });
+    return 'applied';
+  }
 
   const done = { lastEventId: meta.eventId, closeTx: meta.txHash };
   switch (ev.kind) {
