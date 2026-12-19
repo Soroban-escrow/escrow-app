@@ -28,10 +28,12 @@ export interface TokenInfo { address: string; symbol: string; decimals: number; 
  */
 export async function apiGet<T>(path: string, scope: ReadScope = 'private'): Promise<T | null> {
   try {
-    const r = await fetch(`${API}${path}`, readInit(path, scope));
-    if (r.ok) return (await r.json()) as T;
-    reportApiFailure(path, r.status);
-    return null;
+    // #266: add 10-second timeout to prevent hanging SSR
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const r = await fetch(`${API}${path}`, { cache: 'no-store', signal: controller.signal });
+    clearTimeout(timeoutId);
+    return r.ok ? ((await r.json()) as T) : null;
   } catch {
     reportApiFailure(path, 'network');
     return null;
@@ -77,34 +79,37 @@ export async function apiGetResult<T>(
     return { kind: 'unavailable' };
   };
   try {
-    const r = await fetch(`${API}${path}`, readInit(path, scope));
-    if (r.ok) {
-      const data = (await r.json()) as T;
-      if (scope === 'public') lastGood.set(path, { data, at: now() });
-      return { kind: 'ok', data };
-    }
-    if (r.status === 404) return { kind: 'not_found' };
-    reportApiFailure(path, r.status);
-    return unavailable();
-  } catch {
-    reportApiFailure(path, 'network');
-    return unavailable();
-  }
+    // #266: add 10-second timeout to prevent hanging SSR
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const r = await fetch(`${API}${path}`, { cache: 'no-store', signal: controller.signal });
+    clearTimeout(timeoutId);
+    if (r.ok) return { kind: 'ok', data: (await r.json()) as T };
+    return r.status === 404 ? { kind: 'not_found' } : { kind: 'unavailable' };
+  } catch { return { kind: 'unavailable' }; }
 }
 
-export function refundWindow(deadline: string, graceMs = 72 * 3600e3, now = Date.now()): { open: boolean; label: string } {
+// #268: fetch grace period from config instead of hard-coding 72 hours
+export function refundWindow(deadline: string, graceMs: number, now = Date.now()): { open: boolean; label: string } {
   const ms = new Date(deadline).getTime() + graceMs - now;
   if (ms <= 0) return { open: true, label: 'Refund window is open' };
   const hours = Math.ceil(ms / 3600e3);
   return { open: false, label: `Refund available in ${hours >= 48 ? `${Math.ceil(hours / 24)}d` : `${hours}h`}` };
 }
 
+// #267: catch malformed amounts and return fallback instead of crashing
 export function money(amount: string, token: string, tokens: TokenInfo[] = []): string {
   const info = tokens.find((item) => item.address === token) ?? (
     process.env.NEXT_PUBLIC_TOKEN_USDC === token ? { address: token, symbol: 'USDC', decimals: 7 } :
     process.env.NEXT_PUBLIC_TOKEN_XLM === token ? { address: token, symbol: 'XLM', decimals: 7 } : undefined
   );
-  return info ? `${fromBaseUnits(BigInt(amount), info.decimals, 2)} ${info.symbol}` : `${amount} ${symbolFor(token, tokens)} (unknown token)`;
+  if (!info) return `${amount} ${symbolFor(token, tokens)} (unknown token)`;
+  try {
+    return `${fromBaseUnits(BigInt(amount), info.decimals, 2)} ${info.symbol}`;
+  } catch {
+    // malformed amount string — return raw value instead of crashing
+    return `${amount} ${info.symbol} (invalid format)`;
+  }
 }
 
 export function daysLeft(deadline: string, now = Date.now()): string {

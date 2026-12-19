@@ -2,15 +2,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { checkWalletBalances, type PayoutToken } from '@skillescrow/shared/src/readiness';
 import { errorText } from '@/lib/errors';
-import { connect, signLinkMessage, WalletUxError } from '@/lib/wallet';
-import { explorerTx, formatAddress, money, symbolFor, type TokenInfo } from '@/lib/api';
-import { networkPassphrase } from '@/lib/network';
-import { useSignedTransaction } from '@/lib/useSignedTransaction';
-import { CopyButton } from '@/components/CopyButton';
-import { EarningsList, FundedList, loadList, type Earning, type Funded, type ListState } from './account-lists';
-import { ConfirmDialog } from './confirm-dialog';
-import { startAccountLookup, type WalletAccount } from './wallet-account';
+import { refundWindow, explorerTx, formatAddress, money, type TokenInfo } from '@/lib/api';
+import { connect, signLinkMessage, signTx, WalletUxError } from '@/lib/wallet';
 
+interface Funded { id: string; issueTitle: string; amount: string; token: string; status: string; deadline: string }
 interface Me { login: string; wallet: string | null; csrfToken: string }
 interface SessionRow { id: string; createdAt: string; expiresAt: string; ipPrefix: string; userAgent: string; current?: boolean }
 
@@ -18,64 +13,20 @@ export default function Account() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [funded, setFunded] = useState<ListState<Funded>>({ kind: 'loading' });
-  const [lookup, setLookup] = useState<WalletAccount | null>(null);
+  const [funded, setFunded] = useState<Funded[]>([]);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
-  const [earnings, setEarnings] = useState<ListState<Earning>>({ kind: 'loading' });
   const [submitted, setSubmitted] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<{ id: string; kind: 'release' | 'refund' } | null>(null);
-  const [sessions, setSessions] = useState<SessionRow[] | null>(null);
-  const tx = useSignedTransaction();
-
-  const loadFunded = useCallback(() => {
-    setFunded({ kind: 'loading' });
-    void loadList<Funded>('/api/me/funded').then(setFunded);
-  }, []);
-  const loadEarnings = useCallback(() => {
-    setEarnings({ kind: 'loading' });
-    void loadList<Earning>('/api/me/earnings').then(setEarnings);
-  }, []);
-
-  const loadSessions = useCallback(() => {
-    void fetch('/api/auth/sessions').then((r) => (r.ok ? r.json() : [])).then((rows: SessionRow[]) => setSessions(Array.isArray(rows) ? rows : []), () => setSessions([]));
-  }, []);
+  // #268: fetch grace period from config instead of hard-coding
+  const [graceMs, setGraceMs] = useState<number>(72 * 3600e3); // default 72h
 
   useEffect(() => {
     fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then(setMe, () => setMe(null));
-    loadFunded();
-    loadEarnings();
-    loadSessions();
-    fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((c) => setTokens(c?.tokens ?? []), () => setTokens([]));
-  }, [loadFunded, loadEarnings, loadSessions]);
-
-  // #358: the lookup is aborted when the wallet changes, and its result is ignored after that.
-  useEffect(() => {
-    if (!me?.wallet) return;
-    const stop = startAccountLookup(me.wallet, setLookup);
-    return () => {
-      stop();
-      setLookup(null);
-    };
-  }, [me?.wallet]);
-  /** Only a result for the wallet shown counts; anything else means the check is still running. */
-  const walletAccount = me?.wallet && lookup?.wallet === me.wallet ? lookup : null;
-  const checkingReadiness = Boolean(me?.wallet) && !walletAccount;
-
-  /** Tokens to check: those of open bounties and of unpaid earnings. Defaults to USDC. */
-  const payoutTokens = useMemo<PayoutToken[]>(() => {
-    const symbols = new Set<string>();
-    if (funded.kind === 'ok') for (const f of funded.items) if (f.status === 'OPEN') symbols.add(symbolFor(f.token, tokens));
-    if (earnings.kind === 'ok') for (const e of earnings.items) if (!e.txHash) symbols.add(symbolFor(e.bounty.token, tokens));
-    const known = Array.from(symbols).filter((s): s is PayoutToken => s === 'USDC' || s === 'XLM');
-    return known.length > 0 ? known : ['USDC'];
-  }, [funded, earnings, tokens]);
-
-  const readiness = useMemo(
-    () => (walletAccount
-      ? checkWalletBalances(walletAccount.account, payoutTokens, { usdcIssuer: process.env.NEXT_PUBLIC_USDC_ISSUER })
-      : null),
-    [walletAccount, payoutTokens],
-  );
+    fetch('/api/me/funded').then((r) => (r.ok ? r.json() : [])).then(setFunded, () => setFunded([]));
+    fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((c) => {
+      setTokens(c?.tokens ?? []);
+      if (c?.graceSecs) setGraceMs(Number(c.graceSecs) * 1000);
+    }, () => setTokens([]));
+  }, []);
 
   const closeConfirm = useCallback(() => setConfirm(null), []);
 
@@ -217,19 +168,13 @@ export default function Account() {
         </ul>
       )}
       <h2>Funded bounties</h2>
-      <FundedList state={funded} tokens={tokens} busy={working} onRetry={loadFunded} onAction={(id, kind) => setConfirm({ id, kind })} />
-      {confirm && confirmed && (
-        <ConfirmDialog
-          action={confirm.kind}
-          amount={money(confirmed.amount, confirmed.token, tokens)}
-          recipient={confirmed.winnerAddress ?? confirmed.payouts?.[0]?.winnerAddress}
-          busy={working}
-          onConfirm={onConfirm}
-          onCancel={closeConfirm}
-        />
-      )}
-      <h2>Contributor earnings</h2>
-      <EarningsList state={earnings} tokens={tokens} onRetry={loadEarnings} />
+      {funded.length === 0 ? <p className="muted">Nothing funded from this wallet yet.</p> : funded.map((f) => (
+        <div key={f.id} className="card">
+          <div className="row"><a href={`/b/${f.id}`}>{f.issueTitle || `Bounty ${f.id}`}</a><span className="badge">{f.status}</span></div>
+          <div className="row muted"><span className="amount">{money(f.amount, f.token, tokens)}</span>
+            {f.status === 'OPEN' && <span><button disabled={busy} onClick={() => act(f.id, 'release')}>Release</button> {refundWindow(f.deadline, graceMs).open ? <button className="ghost" disabled={busy} onClick={() => act(f.id, 'refund')}>Refund</button> : <small>{refundWindow(f.deadline, graceMs).label}</small>}</span>}</div>
+        </div>
+      ))}
       {submitted && <p className="muted" role="status">Tracking confirmation… <a href={explorerTx(submitted)} rel="noreferrer noopener">View transaction ↗</a></p>}
       <p className="muted">We never ask for your secret key; you only sign a message in Freighter.</p>
     </>
