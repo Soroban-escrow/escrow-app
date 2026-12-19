@@ -16,7 +16,7 @@ export async function assertRpcNetworkPassphrase(server: Pick<rpc.Server, 'getNe
 
 const SUBMIT_RETRY_ATTEMPTS = 3;
 const SUBMIT_RETRY_DELAY_MS = 500;
-const ALLOWED_CONTRACT_FUNCTIONS = new Set(['fund_bounty', 'release', 'refund', 'open_dispute', 'resolve']);
+const ALLOWED_CONTRACT_FUNCTIONS = new Set(['fund_bounty', 'release', 'refund', 'open_dispute', 'resolve', 'top_up', 'extend_deadline']);
 
 function assertAllowedContractCall(op: any, contractId: string) {
   const func = op.func;
@@ -105,6 +105,40 @@ export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
       return tx.toXDR();
     },
 
+    /**
+     * Build an unsigned top_up transaction (increase bounty amount).
+     * TODO: enable once the contract exposes a `top_up` entry point and the
+     * generated Client includes it. The function name is already whitelisted
+     * in ALLOWED_CONTRACT_FUNCTIONS.
+     */
+    async buildTopUpTx(maintainer: string, bountyId: bigint, amount: bigint): Promise<string> {
+      const c = client(maintainer) as any;
+      if (typeof c.top_up !== 'function') {
+        throw new Error('top_up is not yet available in the contract client — upgrade @skillescrow/contract-client once the contract exposes this entry point');
+      }
+      const tx = await c.top_up({ maintainer, bounty_id: bountyId, amount });
+      const sim = tx.simulation;
+      if (sim && rpc.Api.isSimulationError(sim)) throw new Error(`simulation failed: ${sim.error}`);
+      return tx.toXDR();
+    },
+
+    /**
+     * Build an unsigned extend_deadline transaction.
+     * TODO: enable once the contract exposes an `extend_deadline` entry point
+     * and the generated Client includes it. The function name is already
+     * whitelisted in ALLOWED_CONTRACT_FUNCTIONS.
+     */
+    async buildExtendDeadlineTx(maintainer: string, bountyId: bigint, newDeadline: bigint): Promise<string> {
+      const c = client(maintainer) as any;
+      if (typeof c.extend_deadline !== 'function') {
+        throw new Error('extend_deadline is not yet available in the contract client — upgrade @skillescrow/contract-client once the contract exposes this entry point');
+      }
+      const tx = await c.extend_deadline({ maintainer, bounty_id: bountyId, new_deadline: newDeadline });
+      const sim = tx.simulation;
+      if (sim && rpc.Api.isSimulationError(sim)) throw new Error(`simulation failed: ${sim.error}`);
+      return tx.toXDR();
+    },
+
     /** Relays a signed transaction. Only single-operation calls to our contract are accepted. */
     async submitSigned(xdr: string, expectedSource?: string): Promise<string> {
       const tx = TransactionBuilder.fromXDR(xdr, cfg.networkPassphrase);
@@ -131,6 +165,8 @@ export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
       let delay = 500;
       for (;;) {
         const r = await server.getTransaction(hash);
+        if (r.status === 'FAILED') throw new Error(`transaction ${hash} failed on-chain`);
+        if (r.status === 'SUCCESS') return r;
         if (r.status !== 'NOT_FOUND') return r;
         if (Date.now() - start > timeoutMs) throw new Error(`timeout waiting for ${hash}`);
         await new Promise((res) => setTimeout(res, delay));
