@@ -75,6 +75,8 @@ const schema = z.object({
   EXPLORER_TX_URL_TEMPLATE: z.string().default('https://stellar.expert/explorer/testnet/tx/{hash}'),
   RELAYER_SECRET: z.string().regex(/^S[A-Z2-7]{55}$/).optional(),
   RELAYER_MIN_XLM_ALERT: z.coerce.number().default(50),
+  INDEXER_LAG_ALERT_LEDGERS: z.coerce.number().int().nonnegative().default(60),
+  INDEXER_LAG_ALERT_MINUTES: z.coerce.number().positive().default(5),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
   /** A payout left SUBMITTED longer than this raises an alert with its bounty and tx hash (#87). */
   ALERT_SUBMITTED_STALE_MINUTES: z.coerce.number().positive().default(10),

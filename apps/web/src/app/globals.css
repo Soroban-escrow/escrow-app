@@ -8,7 +8,7 @@
   --paper-2: #eeece6;
   --ink: #121210;
   --ink-2: #3b3a36;
-  --muted: #676660;
+  --muted: #5f5e58;
   --line: #e0ddd5;
   --line-strong: #121210;
   --lime: #c9f25d;
@@ -150,7 +150,13 @@ button.ghost { background: transparent; color: var(--ink); border-color: var(--l
 .check { display: flex; gap: 0.6rem; align-items: flex-start; cursor: pointer; margin: 1rem 0 0.25rem; }
 .check input { height: 1.05rem; width: 1.05rem; margin-top: 0.2rem; accent-color: var(--ink); }
 
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 /* ---------- home ---------- */
 .hero { padding: 3.5rem 0 1rem; }
