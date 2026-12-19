@@ -5,7 +5,17 @@ import { toBaseUnits } from '@skillescrow/shared/src/amounts';
 type Search = { sort?: string; q?: string; minAmount?: string; cursor?: string; token?: string; status?: string; repo?: string; history?: string };
 type Config = { feeBps: number | null; tokens: TokenInfo[] };
 type Filters = { statuses: string[]; tokens: string[]; repositories: string[] };
-const mapStatus = (s?: string) => ({ open: 'OPEN', paid: 'RELEASED', refunded: 'REFUNDED', disputed: 'DISPUTED', all: 'ALL' } as Record<string, string>)[s ?? 'open'] ?? 'OPEN';
+const mapStatus = (s?: string) => ({ open: 'OPEN', paid: 'RELEASED', refunded: 'REFUNDED', disputed: 'DISPUTED', resolved: 'RESOLVED', all: 'ALL' } as Record<string, string>)[s ?? 'open'] ?? 'OPEN';
+
+/** Builds a pagination href from current search params. Keeps history bounded to the last 10 entries. */
+export function hrefForPage(sp: Search, cursor: string | null, nextHistory: string[]): string {
+  const p = new URLSearchParams();
+  for (const [key, value] of Object.entries(sp)) if (key !== 'cursor' && key !== 'history' && value) p.set(key, value);
+  if (cursor) p.set('cursor', cursor);
+  if (sp.minAmount) p.set('minAmount', sp.minAmount);
+  if (nextHistory.length) p.set('history', nextHistory.join(','));
+  return `/?${p.toString()}`;
+}
 
 export default async function Home({ searchParams }: { searchParams: Promise<Search> }) {
   const sp = await searchParams;
@@ -40,14 +50,6 @@ export default async function Home({ searchParams }: { searchParams: Promise<Sea
   const filtered = Boolean(sp.q || sp.minAmount || sp.token || sp.repo || (sp.status && sp.status !== 'open'));
   const items = data?.items ?? [];
   const history = sp.history ? sp.history.split(',').filter(Boolean) : [];
-  const hrefForPage = (cursor: string | null, nextHistory: string[]) => {
-    const p = new URLSearchParams();
-    for (const [key, value] of Object.entries(sp)) if (key !== 'cursor' && key !== 'history' && value) p.set(key, value);
-    if (cursor) p.set('cursor', cursor);
-    if (sp.minAmount) p.set('minAmount', sp.minAmount);
-    if (nextHistory.length) p.set('history', nextHistory.join(','));
-    return `/?${p.toString()}`;
-  };
   const without = (key: string) => {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries(sp)) if (k !== key && v) p.set(k, v);
@@ -74,7 +76,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Sea
         <input className="grow" name="q" placeholder="Search a repo or issue" defaultValue={sp.q} aria-label="Search" />
         <input className="narrow" name="minAmount" inputMode="decimal" placeholder="Min amount" defaultValue={sp.minAmount} aria-label="Minimum amount" />
         <select name="token" defaultValue={sp.token ?? ''} aria-label="Token"><option value="">All tokens</option>{availableTokens.map((t) => <option key={t.address} value={t.address}>{t.symbol}</option>)}</select>
-        <select name="status" defaultValue={sp.status ?? 'open'} aria-label="Status"><option value="open">Open</option><option value="paid">Paid</option><option value="refunded">Refunded</option><option value="disputed">Disputed</option><option value="all">All statuses</option></select>
+        <select name="status" defaultValue={sp.status ?? 'open'} aria-label="Status"><option value="open">Open</option><option value="paid">Paid</option><option value="refunded">Refunded</option><option value="disputed">Disputed</option><option value="resolved">Resolved</option><option value="all">All statuses</option></select>
         <select name="repo" defaultValue={sp.repo ?? ''} aria-label="Repository"><option value="">All repositories</option>{(filters?.repositories ?? []).map((repo) => <option key={repo} value={repo}>{repo}</option>)}</select>
         <select name="sort" defaultValue={sp.sort ?? 'newest'} aria-label="Sort"><option value="newest">Newest</option><option value="highest">Highest</option><option value="ending">Ending soon</option></select>
         <button type="submit">Apply</button>
@@ -99,8 +101,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<Sea
         </Link></li>;
       })}</ul>}
       <nav className="pagination" aria-label="Bounty pages">
-        {history.length > 0 && (() => { const previous = history.at(-1)!; return <Link className="more" href={hrefForPage(previous === 'first' ? null : previous, history.slice(0, -1))}>← Previous page</Link>; })()}
-        {data?.nextCursor && <Link className="more" href={hrefForPage(data.nextCursor, [...history, sp.cursor ?? 'first'])}>Next page →</Link>}
+        {history.length > 0 && (() => { const previous = history.at(-1)!; return <Link className="more" href={hrefForPage(sp, previous === 'first' ? null : previous, history.slice(0, -1))}>← Previous page</Link>; })()}
+        {data?.nextCursor && <Link className="more" href={hrefForPage(sp, data.nextCursor, [...history, sp.cursor ?? 'first'].slice(-10))}>Next page →</Link>}
       </nav>
     </>
   );

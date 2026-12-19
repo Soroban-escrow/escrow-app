@@ -121,6 +121,15 @@ test.describe('public pages', () => {
     await expect(page.locator('a.card')).toContainText('Refunded bounty');
     await page.getByLabel('Status').selectOption('disputed'); await page.getByRole('button', { name: 'Apply' }).click();
     await expect(page.locator('a.card')).toContainText('Disputed bounty');
+    await page.getByLabel('Status').selectOption('resolved'); await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(page.locator('a.card')).toContainText('Resolved bounty');
+  });
+  test('filters by Resolved status', async ({ page }) => {
+    await page.goto('/');
+    await page.getByLabel('Status').selectOption('resolved');
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(page.locator('a.card')).toContainText('Resolved bounty');
+    await expect(page).toHaveURL(/status=resolved/);
   });
 
   test('round-trips filters through the URL and browser back button', async ({ page }) => {

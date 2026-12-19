@@ -238,7 +238,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
       d.db.repo.findMany({ where: { private: false, bounties: { some: {} } }, select: { fullName: true }, orderBy: { fullName: 'asc' } }),
       d.db.bounty.findMany({ where: { repo: { is: { private: false } } }, distinct: ['token'], select: { token: true }, orderBy: { token: 'asc' } }),
     ]);
-    return { statuses: ['OPEN', 'RELEASED', 'REFUNDED', 'DISPUTED'], tokens: tokens.map((x) => x.token), repositories: repos.map((x) => x.fullName) };
+    return { statuses: ['OPEN', 'RELEASED', 'REFUNDED', 'DISPUTED', 'RESOLVED'], tokens: tokens.map((x) => x.token), repositories: repos.map((x) => x.fullName) };
   });
 
   app.get('/bounties', async (req, reply) => {
@@ -342,6 +342,16 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
     const dispute = await d.db.dispute.create({ data: { bountyId: bounty.id, openedByGithubId: u.githubId, reason: body.data.reason, evidence: {}, status: 'requested' } });
     await d.db.auditLog.create({ data: { actor: `github:${u.githubId}`, action: 'dispute.requested', target: `bounty:${bounty.id}`, data: { source: 'web' } } });
     return { id: dispute.id, status: dispute.status };
+  });
+  app.get('/bounties/:id/dispute', authed(false), async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!/^\d{1,18}$/.test(id)) return err(reply, 404, 'not_found', 'bounty not found');
+    const u = (req as Authed).user!;
+    const existing = await d.db.dispute.findFirst({
+      where: { bountyId: BigInt(id), openedByGithubId: u.githubId, status: { in: ['requested', 'opened_onchain'] } },
+      select: { id: true, status: true, createdAt: true },
+    });
+    return { dispute: existing ? { id: existing.id, status: existing.status, createdAt: existing.createdAt } : null };
   });
 
   app.get('/me/earnings', authed(false), async (req) => {
