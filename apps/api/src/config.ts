@@ -90,8 +90,8 @@ const schema = z.object({
   STELLAR_HORIZON_URL: z.string().url().default('https://horizon-testnet.stellar.org'),
   /** Issuer of the classic USDC asset behind TOKEN_USDC_CONTRACT_ID. When set, a USDC trustline to another issuer does not count. */
   USDC_ISSUER: z.string().regex(/^G[A-Z2-7]{55}$/).optional(),
-  TOKEN_USDC_CONTRACT_ID: z.string().default(''),
-  TOKEN_XLM_CONTRACT_ID: z.string().default(''),
+  TOKEN_USDC_CONTRACT_ID: z.string().default('CBBD47AB2EB00768F7AF4C65B1645E18B487E748711C4D22049A457516DD32D3'),
+  TOKEN_XLM_CONTRACT_ID: z.string().default('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'),
   // Behind Render/Vercel/any proxy, req.ip is the proxy unless told how many hops (or which CIDRs) to trust.
   // Off by default: trusting X-Forwarded-For without a proxy in front lets clients pick their own IP.
   TRUST_PROXY: z.string().default('').transform((raw, ctx) => {
@@ -106,6 +106,12 @@ const schema = z.object({
 }, { message: 'set all five GitHub App variables (APP_ID, APP_SLUG, APP_PRIVATE_KEY, CLIENT_ID, CLIENT_SECRET) or none', path: ['GITHUB_APP_ID'] }).refine((c) => !(c.STELLAR_NETWORK === 'mainnet' && c.RELAYER_SECRET), {
   message: 'RELAYER_SECRET must not be used on mainnet; use a KMS-backed signer',
   path: ['RELAYER_SECRET'],
+}).refine((c) => {
+  if (c.NODE_ENV !== 'production') return true;
+  return new URL(c.API_PUBLIC_URL).protocol === new URL(c.WEB_PUBLIC_URL).protocol;
+}, {
+  message: 'API_PUBLIC_URL and WEB_PUBLIC_URL must use the same scheme in production',
+  path: ['API_PUBLIC_URL'],
 });
 
 export type Config = z.infer<typeof schema>;

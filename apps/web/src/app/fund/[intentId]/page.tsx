@@ -19,6 +19,7 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
   const txHash = tx.hash;
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [feeBps, setFeeBps] = useState<number | null>(null);
+  const [confirmationTimedOut, setConfirmationTimedOut] = useState(false);
 
   const load = useCallback(async () => {
     setLoadError(false);
@@ -45,7 +46,14 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
   // after submitting, wait for the indexer to mark the intent used, then go to the bounty
   useEffect(() => {
     if (step !== 'waiting') return;
+    const startedAt = Date.now();
+    const timeoutMs = 5 * 60 * 1000;
     const t = setInterval(async () => {
+      if (Date.now() - startedAt >= timeoutMs) {
+        clearInterval(t);
+        setConfirmationTimedOut(true);
+        return;
+      }
       const r = await fetch(`/api/intents/${encodeURIComponent(intentId)}`);
       const i = r.ok ? ((await r.json()) as Intent) : null;
       if (i?.state === 'used' && i.bountyId) window.location.assign(`/b/${i.bountyId}`);
@@ -85,7 +93,7 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
           {!tokens.some((t) => t.address === intent.token) && <p className="error" role="alert">This token is not available in the current configuration.</p>}
           <p className="muted small">Before signing, confirm this account has enough balance and a trustline for the selected token. Freighter will show the exact transaction for review.</p>
           <button onClick={fund} disabled={!csrf || tx.busy || step !== 'idle' || !tokens.some((t) => t.address === intent.token)}>{step === 'signing' ? 'Confirm in Freighter…' : step === 'waiting' ? 'Waiting for confirmation…' : 'Connect wallet and fund'}</button>
-          {txHash && <p className="muted" role="status">Transaction submitted. Tracking confirmation… <a href={explorerTx(txHash)} rel="noreferrer noopener">View transaction ↗</a></p>}
+          {txHash && <p className="muted" role="status">{confirmationTimedOut ? 'Confirmation is taking longer than expected. Check the transaction status before retrying.' : 'Transaction submitted. Tracking confirmation…'} <a href={explorerTx(txHash)} rel="noreferrer noopener">View transaction ↗</a></p>}
           {err && <p className="error" role="alert">{err}</p>}
           <p className="muted small">You need a USDC trustline on your account for USDC bounties. We never ask for your secret key.</p>
         </>
