@@ -11,6 +11,12 @@ import type { Command } from './command.js';
 /** Default bounty duration in days when `/bounty` gives none. */
 export const DEFAULT_DAYS = 14;
 
+/** Minimum bounty duration in days. */
+export const MIN_DAYS = 1;
+
+/** Maximum bounty duration in days. */
+export const MAX_DAYS = 365;
+
 /** Who may run a command. */
 export type CommandAudience = 'writers' | 'maintainer-or-pr-author' | 'anyone';
 

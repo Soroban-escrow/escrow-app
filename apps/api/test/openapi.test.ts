@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
 import { openApiDocument } from '../src/routes/openapi.js';
 import { buildServer } from '../src/server.js';
+import { createDb } from '../src/db.js';
 
 const cfg = loadConfig({
   DATABASE_URL: 'postgresql://unused',
@@ -27,5 +28,53 @@ describe('openapi', () => {
     type BodyOperation = { requestBody?: { content: { 'application/json': { schema: { properties?: Record<string, unknown> } } } } };
     const challenge = doc.paths['/wallet/challenge']?.post as BodyOperation | undefined;
     expect(challenge?.requestBody?.content['application/json'].schema.properties?.address).toEqual({ type: 'string' });
+  });
+
+  it('bounty detail response excludes internal payout fields (#290)', async () => {
+    const db = createDb(process.env.TEST_DATABASE_URL ?? 'postgresql://skillescrow:skillescrow@localhost:5432/skillescrow_test');
+    try {
+      const repo = await db.repo.create({ data: { fullName: 'test/repo', private: false } });
+      const bounty = await db.bounty.create({
+        data: {
+          repoId: repo.id,
+          issueNumber: 1,
+          issueTitle: 'Test',
+          amount: 100_000_000n,
+          token: 'USDC',
+          feeBps: 300,
+          status: 'OPEN',
+          maintainerGithubId: 1n,
+        },
+      });
+      await db.payout.create({
+        data: {
+          bountyId: bounty.id,
+          prNumber: 1,
+          winnerGithubId: 2n,
+          status: 'PENDING',
+          idempotencyKey: 'test-key',
+        },
+      });
+
+      const app = await buildServer(cfg, { insert: async () => true, remove: async () => {}, enqueue: async () => {} }, db);
+      const r = await app.inject(`/bounties/${bounty.id}`);
+      expect(r.statusCode).toBe(200);
+      const body = r.json() as Record<string, unknown>;
+      const payouts = body.payouts as Array<Record<string, unknown>>;
+      expect(payouts).toHaveLength(1);
+
+      const payout = payouts[0]!;
+      expect(payout).toHaveProperty('status');
+      expect(payout).toHaveProperty('prNumber');
+      expect(payout).toHaveProperty('createdAt');
+      expect(payout).toHaveProperty('updatedAt');
+      expect(payout).not.toHaveProperty('idempotencyKey');
+      expect(payout).not.toHaveProperty('lastError');
+      expect(payout).not.toHaveProperty('attempts');
+      expect(payout).not.toHaveProperty('nextAttemptAt');
+      expect(payout).not.toHaveProperty('winnerGithubId');
+    } finally {
+      await db.$disconnect();
+    }
   });
 });

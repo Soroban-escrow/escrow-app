@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUDIENCE_LABEL, COMMANDS, WHERE_LABEL, checkWalletBalances, fee, formatCommandHelp, formatCommandTable, fromBaseUnits, net,
-  parseCommand, parseStatus, portion, toBaseUnits,
+  parseCommand, parseStatus, portion, splitPayouts, toBaseUnits,
 } from './index.js';
 
 describe('amounts', () => {
@@ -54,6 +54,41 @@ describe('fees (same vectors as the contract)', () => {
       expect(net(amount, bps) + fee(amount, bps)).toBe(amount);
       expect(fee(amount, bps)).toBeLessThanOrEqual(amount);
       expect(portion(amount, bps)).toBe(fee(amount, bps));
+    }
+  });
+
+  it('splits payouts among winners with dust rule', () => {
+    expect(splitPayouts(100_000_000n, 0, [])).toEqual([]);
+    expect(splitPayouts(100_000_000n, 0, [1])).toEqual([100_000_000n]);
+    expect(splitPayouts(100_000_000n, 0, [1, 1])).toEqual([50_000_000n, 50_000_000n]);
+    expect(splitPayouts(100_000_000n, 0, [1, 1, 1])).toEqual([33_333_334n, 33_333_333n, 33_333_333n]);
+    expect(splitPayouts(100_000_001n, 0, [1, 1, 1])).toEqual([33_333_334n, 33_333_333n, 33_333_334n]);
+  });
+
+  it('applies dust rule correctly (first winner gets remainder)', () => {
+    const payouts = splitPayouts(999n, 0, [1, 1, 1]);
+    expect(payouts[0]).toBe(999n - payouts[1]! - payouts[2]!);
+  });
+
+  it('handles property test with random shares', () => {
+    let seed = 0x12_34_56;
+    const next = (max: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff;
+      return Math.max(1, seed % max);
+    };
+    for (let i = 0; i < 100; i += 1) {
+      const amount = BigInt(next(1_000_000_000));
+      const numWinners = next(10);
+      const shares = Array.from({ length: numWinners }, () => next(100));
+      const payouts = splitPayouts(amount, 0, shares);
+
+      expect(payouts.length).toBe(shares.length);
+      const total = payouts.reduce((a, b) => a + b, 0n);
+      expect(total).toBe(amount);
+      for (const payout of payouts) {
+        expect(payout).toBeGreaterThanOrEqual(0n);
+        expect(payout).toBeLessThanOrEqual(amount);
+      }
     }
   });
 });
@@ -121,6 +156,11 @@ describe('parseCommand', () => {
   it('accepts very long dispute reasons without truncation', () => {
     const reason = 'x'.repeat(10_000);
     expect(parseCommand(`/bounty dispute ${reason}`)).toEqual({ kind: 'dispute', reason });
+  });
+  it('rejects durations above the contract maximum', () => {
+    expect(parseCommand('/bounty 50 USDC 365d')).toMatchObject({ kind: 'fund', days: 365 });
+    expect(parseCommand('/bounty 50 USDC 366d')).toMatchObject({ kind: 'error', message: expect.stringContaining('365') });
+    expect(parseCommand('/bounty 50 USDC 999d')).toMatchObject({ kind: 'error', message: expect.stringContaining('365') });
   });
 });
 

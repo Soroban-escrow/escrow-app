@@ -1,5 +1,5 @@
 import { toBaseUnits } from './amounts.js';
-import { DEFAULT_DAYS } from './command-help.js';
+import { DEFAULT_DAYS, MIN_DAYS, MAX_DAYS } from './command-help.js';
 
 export type Command =
   | { kind: 'fund'; amount: bigint; token: 'USDC' | 'XLM'; days: number }
@@ -9,9 +9,9 @@ export type Command =
   | { kind: 'help' }
   | { kind: 'error'; message: string };
 
-// DEFAULT_DAYS lives with the command metadata (which the web app imports on
-// its own); it is re-exported here so existing imports keep working.
-export { DEFAULT_DAYS };
+// Command limits live with the command metadata (which the web app imports on
+// its own); they are re-exported here so existing imports keep working.
+export { DEFAULT_DAYS, MIN_DAYS, MAX_DAYS };
 
 /** Maximum fractional digits accepted for bounty amounts (token decimals). */
 export const MAX_AMOUNT_DECIMALS = 7;
@@ -86,6 +86,7 @@ export function parseCommand(body: string): Command | null {
     else if (d) days = Number(d[1]);
     else return { kind: 'error', message: `Unknown token "${p}". This deployment accepts USDC or XLM.` };
   }
-  if (days < 1) return { kind: 'error', message: 'Duration must be at least 1 day.' };
+  if (days < MIN_DAYS) return { kind: 'error', message: `Duration must be at least ${MIN_DAYS} day.` };
+  if (days > MAX_DAYS) return { kind: 'error', message: `Duration cannot exceed ${MAX_DAYS} days.` };
   return { kind: 'fund', amount, token, days };
 }
