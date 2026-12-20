@@ -3,6 +3,8 @@ import { scValToNative, type xdr } from '@stellar/stellar-sdk';
 export type ChainEvent =
   | { kind: 'funded'; id: bigint; maintainer: string; repoId: bigint; issue: bigint; token: string; amount: bigint; feeBps: number; deadline: bigint; relayerAllowed: boolean }
   | { kind: 'released'; id: bigint; winner: string; net: bigint; fee: bigint; caller: string }
+  | { kind: 'released_split'; id: bigint; winner: string; amount: bigint; caller: string }
+  | { kind: 'claimed'; id: bigint; winner: string; amount: bigint }
   | { kind: 'refunded'; id: bigint; amount: bigint }
   | { kind: 'disputed'; id: bigint; caller: string }
   | { kind: 'resolved'; id: bigint; winner: string | null; winnerNet: bigint; fee: bigint; maintainerAmount: bigint }
@@ -24,6 +26,7 @@ export function decodeEvent(raw: Pick<RawEvent, 'topic' | 'value'>): ChainEvent 
     const topics = raw.topic.map((t) => scValToNative(t) as unknown);
     if (topics[0] !== 'bounty' || typeof topics[1] !== 'string') return null;
     const name = topics[1];
+    if (!['funded', 'released', 'released_split', 'claimed', 'refunded', 'disputed', 'resolved'].includes(name)) return null;
     if (!['funded', 'released', 'refunded', 'disputed', 'resolved', 'topped_up', 'deadline_extended', 'dispute_expired'].includes(name)) return null;
     const id = topics[2];
     if (typeof id !== 'bigint') return null;
@@ -52,6 +55,10 @@ export function decodeEvent(raw: Pick<RawEvent, 'topic' | 'value'>): ChainEvent 
       }
       case 'released':
         return { kind: 'released', id, winner: str('winner'), net: big('net'), fee: big('fee'), caller: str('caller') };
+      case 'released_split':
+        return { kind: 'released_split', id, winner: str('winner'), amount: big('amount'), caller: str('caller') };
+      case 'claimed':
+        return { kind: 'claimed', id, winner: str('winner'), amount: big('amount') };
       case 'refunded':
         return { kind: 'refunded', id, amount: big('amount') };
       case 'disputed':

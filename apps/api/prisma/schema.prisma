@@ -144,6 +144,7 @@ model Bounty {
   prs                PullRequestBounty[]
   reviews            AiReview[]
   payouts            Payout[]
+  recipients         BountyRecipient[]
   disputes           Dispute[]
   @@index([repoId, issueNumber])
   @@index([status])
@@ -237,6 +238,20 @@ model Payout {
   @@index([nextAttemptAt])
   @@index([status, updatedAt])
   @@index([winnerGithubId])
+}
+
+/// One bounty may be released to several addresses by a split release.
+model BountyRecipient {
+  id        String   @id @default(cuid())
+  bountyId  BigInt
+  bounty    Bounty   @relation(fields: [bountyId], references: [id])
+  address   String
+  amount    Decimal  @db.Decimal(39, 0)
+  claimed   Boolean  @default(false)
+  eventId   String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([bountyId])
 }
 
 enum DisputeStatus {
