@@ -184,7 +184,7 @@ export function handleApplied(
   return ({ bountyId, kinds, kind }: { bountyId: bigint; kinds?: string[]; kind?: string }) => {
     const fail = (what: string) => (e: unknown) => log?.(`${what} failed`, e instanceof Error ? e.message : String(e));
     const list = kinds ?? (kind ? [kind] : []);
-    if (list.includes('released')) {
+    if (list.some((item) => ['released', 'released_split', 'claimed'].includes(item))) {
       void announcePayout({ ...sync, explorerTx: (h) => explorerTxTemplate.replace('{hash}', encodeURIComponent(h)) }, bountyId).catch(fail('payout announcement'));
     }
     void refreshBountyCard(sync, bountyId).catch(fail('card refresh'));
