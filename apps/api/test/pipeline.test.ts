@@ -123,6 +123,27 @@ describe('runPrReview', () => {
   });
 });
 
+  it('enforces the global daily token budget before calling the model', async () => {
+    await pr(500n, 3);
+    await db.aiReview.create({
+      data: {
+        prId: 500n,
+        bountyId: 1n,
+        headSha: 'previous',
+        model: 'test-model',
+        verdict: 'partially_meets',
+        score: 60,
+        result: GOOD as never,
+        flags: [],
+        inputTokens: 80,
+        outputTokens: 30,
+        createdAt: NOW,
+      },
+    });
+    expect(await runPrReview(deps({ maxTokensPerDay: 100 }), 500n)).toBe('rate_limited');
+    expect(modelCalls).toHaveLength(0);
+  });
+
 describe('sanitizeReview', () => {
   it('never lets an injection attempt stand as "likely meets"', () => {
     const r = sanitizeReview({ ...GOOD, verdict: 'likely_meets', score: 100, flags: ['injection_attempt'] });

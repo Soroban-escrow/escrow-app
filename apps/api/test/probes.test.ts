@@ -16,6 +16,15 @@ const store: DeliveryStore = { insert: async () => true, remove: async () => {},
 const unhealthy = { ok: false, db: true, rpc: false, redis: true, indexerLagLedgers: null };
 
 describe('liveness and readiness probes', () => {
+  it('protects the Prometheus gauge with a bearer token', async () => {
+    const cfg = loadConfig({ ...env, METRICS_TOKEN: 'a'.repeat(32) });
+    const app = await buildServer(cfg, store, undefined, undefined, async () => 'indexer_lag_ledgers 25\n');
+    expect((await app.inject({ method: 'GET', url: '/metrics' })).statusCode).toBe(401);
+    const response = await app.inject({ method: 'GET', url: '/metrics', headers: { authorization: `Bearer ${'a'.repeat(32)}` } });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe('indexer_lag_ledgers 25\n');
+    await app.close();
+  });
   it('/livez is 200 and never runs the dependency checks', async () => {
     const health = vi.fn(async () => unhealthy);
     const app = await buildServer(loadConfig(env), store, undefined, health);

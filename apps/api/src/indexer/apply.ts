@@ -128,6 +128,19 @@ export async function applyEvent(tx: Prisma.TransactionClient, ev: ChainEvent, m
       await tx.bounty.update({ where: { id: b.id }, data: { lastEventId: meta.eventId, status: 'DISPUTED' } });
       await tx.dispute.updateMany({ where: { bountyId: b.id, status: DisputeStatus.REQUESTED }, data: { status: DisputeStatus.OPENED_ONCHAIN } });
       return 'applied';
+    case 'topped_up':
+      if (b.status !== 'OPEN') return 'anomaly';
+      await tx.bounty.update({ where: { id: b.id }, data: { ...done, amount: ev.amount.toString() } });
+      return 'applied';
+    case 'deadline_extended':
+      if (b.status !== 'OPEN') return 'anomaly';
+      await tx.bounty.update({ where: { id: b.id }, data: { ...done, deadline: new Date(Number(ev.deadline) * 1000) } });
+      return 'applied';
+    case 'dispute_expired':
+      if (b.status !== 'DISPUTED') return 'anomaly';
+      await tx.dispute.updateMany({ where: { bountyId: b.id, status: { in: [DisputeStatus.REQUESTED, DisputeStatus.OPENED_ONCHAIN] } }, data: { status: DisputeStatus.EXPIRED } });
+      await tx.bounty.update({ where: { id: b.id }, data: { ...done, status: 'OPEN' } });
+      return 'applied';
     case 'resolved': {
       if (b.status !== 'DISPUTED') return 'anomaly';
       const proposals = await tx.dispute.findMany({

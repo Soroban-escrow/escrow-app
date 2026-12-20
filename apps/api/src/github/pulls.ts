@@ -26,6 +26,7 @@ export interface PullRequestPayload {
   pull_request: {
     id: number; number: number; body: string | null; draft?: boolean; merged: boolean; merged_at: string | null;
     state: string; head: { sha: string }; base: { ref: string }; user: { id: number; login: string; type: string };
+    created_at?: string;
   };
 }
 
@@ -68,6 +69,8 @@ export async function handlePullRequest(d: PullDeps, p: PullRequestPayload): Pro
     number: pr.number, authorGithubId: BigInt(pr.user.id), authorLogin: pr.user.login,
     headSha: pr.head.sha, state: pr.merged ? PullRequestState.MERGED : pr.state === 'closed' ? PullRequestState.CLOSED : PullRequestState.OPEN,
     mergedAt: pr.merged_at ? new Date(pr.merged_at) : null,
+    // #97: submission time breaks ranking ties
+    ...(pr.created_at ? { createdAt: new Date(pr.created_at) } : {}),
   };
   await d.db.pullRequest.upsert({ where: { id: prId }, create: { id: prId, ...data }, update: data });
   // one PR can close several bountied issues: one link per (PR, bounty)

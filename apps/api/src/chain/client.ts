@@ -1,6 +1,9 @@
 import { Client, type Bounty, type Config, type TokenLimits } from '@skillescrow/contract-client';
-import { rpc, TransactionBuilder, Transaction } from '@stellar/stellar-sdk';
-import { checkWalletBalances, type HorizonAccount } from '@skillescrow/shared';
+import { Address, rpc, TransactionBuilder, Transaction } from '@stellar/stellar-sdk';
+import { ALLOWED_CONTRACT_FUNCTIONS } from './allowlist.js';
+import { SubmitTxError } from './errors.js';
+
+export { ALLOWED_CONTRACT_FUNCTIONS, type AllowedCallerRole } from './allowlist.js';
 
 export interface ChainConfig {
   rpcUrl: string;
@@ -17,7 +20,6 @@ export async function assertRpcNetworkPassphrase(server: Pick<rpc.Server, 'getNe
 
 const SUBMIT_RETRY_ATTEMPTS = 3;
 const SUBMIT_RETRY_DELAY_MS = 500;
-const ALLOWED_CONTRACT_FUNCTIONS = new Set(['fund_bounty', 'release', 'refund', 'open_dispute', 'resolve']);
 
 function assertAllowedContractCall(op: any, contractId: string) {
   const func = op.func;
@@ -26,7 +28,9 @@ function assertAllowedContractCall(op: any, contractId: string) {
   const target = Address.fromScAddress(invoke.contractAddress).toString();
   if (target !== contractId) throw new Error('contract not allowed');
   const fn = typeof invoke.functionName === 'string' ? invoke.functionName : invoke.functionName.toString();
-  if (!ALLOWED_CONTRACT_FUNCTIONS.has(fn)) throw new Error('function not allowed');
+  if (!Object.prototype.hasOwnProperty.call(ALLOWED_CONTRACT_FUNCTIONS, fn)) {
+    throw new Error('function not allowed');
+  }
 }
 
 export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
@@ -101,6 +105,23 @@ export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
 
     async buildResolveTx(arbiter: string, bountyId: bigint, winner: string | undefined, winnerBps: number): Promise<string> {
       const tx = await client(arbiter).resolve({ arbiter, bounty_id: bountyId, winner, winner_bps: winnerBps });
+      const sim = tx.simulation;
+      if (sim && rpc.Api.isSimulationError(sim)) throw new Error(`simulation failed: ${sim.error}`);
+      return tx.toXDR();
+    },
+
+    /** Winner-signed claim for credited payouts whose direct transfer was blocked (#307). */
+    async buildClaimTx(winner: string, bountyId: bigint): Promise<string> {
+      const c = client(winner) as unknown as {
+        claim?: (args: { winner: string; bounty_id: bigint }) => Promise<{
+          simulation?: rpc.Api.SimulateTransactionResponse;
+          toXDR: () => string;
+        }>;
+      };
+      if (typeof c.claim !== 'function') {
+        throw new Error('claim is not available on the contract client');
+      }
+      const tx = await c.claim({ winner, bounty_id: bountyId });
       const sim = tx.simulation;
       if (sim && rpc.Api.isSimulationError(sim)) throw new Error(`simulation failed: ${sim.error}`);
       return tx.toXDR();

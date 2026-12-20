@@ -22,6 +22,10 @@ export interface SyncDeps {
   /** token contract id -> symbol, e.g. USDC */
   symbolFor: (token: string) => string;
   log?: (msg: string, extra?: unknown) => void;
+  /** Test seams for the card posting wait (#96). */
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+  cardWaitMs?: number;
 }
 
 const STATUS_LABEL = { OPEN: true, RELEASED: false, REFUNDED: false, DISPUTED: true, RESOLVED: false } as const;
@@ -52,23 +56,71 @@ export async function refreshBountyCard(d: SyncDeps, bountyId: bigint): Promise<
   const body = renderCard({
     id: b.id, status: b.status, amount: BigInt(b.amount.toString()), symbol, deadline: b.deadline,
     relayerAllowed: b.relayerAllowed, criteria, issueNumber: b.issueNumber, webUrl: d.webUrl,
+    issueClosed: b.issueClosedAt !== null,
   });
 
-  // One refresh at a time per bounty: without the lock two concurrent calls would both post a card.
-  const outcome = await d.db.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${b.id})`;
-    const fresh = await tx.bounty.findUniqueOrThrow({ where: { id: b.id }, select: { cardCommentId: true } });
-    if (fresh.cardCommentId) {
-      await d.gh.updateComment(installation, repo, fresh.cardCommentId, body);
-      return 'updated' as const;
-    }
-    const id = await d.gh.postComment(installation, repo, b.issueNumber, body);
-    await tx.bounty.update({ where: { id: b.id }, data: { cardCommentId: id } });
-    return 'posted' as const;
-  }, { timeout: 20_000 });
+  const outcome = await upsertCard(d, { id: b.id, installation, repo, issueNumber: b.issueNumber }, body);
+  if (outcome === 'skipped') return outcome;
   if (STATUS_LABEL[b.status]) await d.gh.setBountyLabel(installation, repo, b.issueNumber, labelFor(BigInt(b.amount.toString()), symbol));
   else await d.gh.clearBountyLabel(installation, repo, b.issueNumber);
   return outcome;
+}
+
+/** A worker that claimed the posting marker but never stored a comment id loses it after this. */
+export const CARD_POSTING_LEASE_MS = 2 * 60_000;
+/** How long a refresh that lost the posting claim waits for the winner's comment id. */
+const CARD_WAIT_MS = 15_000;
+const CARD_WAIT_STEP_MS = 100;
+
+/**
+ * Posts the card once, or edits it in place (#96). No database transaction or lock is held while
+ * GitHub is called: a refresh first claims `cardPostingAt` with one conditional UPDATE, so exactly
+ * one caller posts. The others wait for the stored comment id and then edit it with their render,
+ * so the latest state still reaches the card.
+ */
+async function upsertCard(
+  d: SyncDeps,
+  b: { id: bigint; installation: bigint; repo: string; issueNumber: number },
+  body: string,
+): Promise<'posted' | 'updated' | 'skipped'> {
+  const sleep = d.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
+  const now = d.now ?? (() => new Date());
+  const deadline = now().getTime() + (d.cardWaitMs ?? CARD_WAIT_MS);
+  for (;;) {
+    const current = await d.db.bounty.findUnique({ where: { id: b.id }, select: { cardCommentId: true } });
+    if (!current) return 'skipped';
+    if (current.cardCommentId) {
+      await d.gh.updateComment(b.installation, b.repo, current.cardCommentId, body);
+      return 'updated';
+    }
+    const claimedAt = now();
+    const claim = await d.db.bounty.updateMany({
+      where: {
+        id: b.id,
+        cardCommentId: null,
+        OR: [{ cardPostingAt: null }, { cardPostingAt: { lt: new Date(claimedAt.getTime() - CARD_POSTING_LEASE_MS) } }],
+      },
+      data: { cardPostingAt: claimedAt },
+    });
+    if (claim.count === 1) {
+      let id: bigint;
+      try {
+        id = await d.gh.postComment(b.installation, b.repo, b.issueNumber, body);
+      } catch (e) {
+        // release our claim so the next refresh can post
+        await d.db.bounty.updateMany({ where: { id: b.id, cardPostingAt: claimedAt }, data: { cardPostingAt: null } });
+        throw e;
+      }
+      await d.db.bounty.update({ where: { id: b.id }, data: { cardCommentId: id, cardPostingAt: null } });
+      return 'posted';
+    }
+    // another refresh is posting right now: wait for its comment id, then edit
+    if (now().getTime() >= deadline) {
+      d.log?.('card post still in progress elsewhere; skipping this refresh', { bountyId: String(b.id) });
+      return 'skipped';
+    }
+    await sleep(CARD_WAIT_STEP_MS);
+  }
 }
 
 /** Comments for the payout flow: on the PR when there is one, otherwise on the bounty's issue. */

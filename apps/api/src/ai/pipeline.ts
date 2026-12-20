@@ -1,8 +1,8 @@
-import { PullRequestState } from '@prisma/client';
 import type { Db } from '../db.js';
 import type { PullFile } from '../github/client.js';
 import { buildDiff, PROMPT_VERSION } from './input.js';
-import { diffHash, rankPrs, renderReview, reviewPr, type ModelPort, type Rankable } from './review.js';
+import { rankBountyPrs } from './ranking.js';
+import { diffHash, renderReview, reviewPr, type ModelPort } from './review.js';
 import type { Review } from './schema.js';
 
 /** The slice of the GitHub client the pipeline uses (tests pass a fake). */
@@ -23,6 +23,7 @@ export interface ReviewDeps {
   modelName: string;
   maxPerPrPerDay?: number;
   maxPerRepoPerDay?: number;
+  maxTokensPerDay?: number;
   now?: () => Date;
   log?: (msg: string, extra?: unknown) => void;
 }
@@ -66,6 +67,20 @@ export async function runPrReview(d: ReviewDeps, prId: bigint, opts: { force?: b
   const perRepo = await d.db.aiReview.count({ where: { createdAt: { gte: since }, pr: { bounties: { some: { bounty: { repoId: firstBounty.repoId } } } } } });
   if (perPr >= (d.maxPerPrPerDay ?? 5) || perRepo >= (d.maxPerRepoPerDay ?? 50)) { d.log?.('review skipped: daily cap', { pr: String(prId) }); return 'rate_limited'; }
 
+  const tokenTotals = await d.db.aiReview.aggregate({
+    where: { createdAt: { gte: since } },
+    _sum: { inputTokens: true, outputTokens: true },
+  });
+  const usedTokens = (tokenTotals._sum.inputTokens ?? 0) + (tokenTotals._sum.outputTokens ?? 0);
+  if (usedTokens >= (d.maxTokensPerDay ?? 500_000)) {
+    d.log?.('review skipped: daily token budget exceeded', {
+      pr: String(prId),
+      usedTokens,
+      maxTokens: d.maxTokensPerDay ?? 500_000,
+    });
+    return 'rate_limited';
+  }
+
   const [issue, files, ci, readme] = await Promise.all([
     d.gh.getIssue(installation, repo, firstBounty.issueNumber),
     d.gh.getPullFiles(installation, repo, pr.number),
@@ -96,20 +111,20 @@ export async function runPrReview(d: ReviewDeps, prId: bigint, opts: { force?: b
     const review = sanitizeReview(out.review, extra);
     const saved = await d.db.aiReview.upsert({
       where: { prId_headSha_bountyId: { prId, headSha: sha, bountyId: bounty.id } },
-      create: { prId, bountyId: bounty.id, headSha: sha, model: d.modelName, promptVersion: PROMPT_VERSION, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens, diffTruncated: diffPlan.truncated, diffExcluded: diffPlan.excluded, commentId: previous?.commentId ?? null },
-      update: { model: d.modelName, promptVersion: PROMPT_VERSION, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens, diffTruncated: diffPlan.truncated, diffExcluded: diffPlan.excluded },
+      create: { prId, bountyId: bounty.id, headSha: sha, model: d.modelName, promptVersion: PROMPT_VERSION, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens, diffTruncated: diffPlan.truncated, diffExcluded: diffPlan.excluded, ciConclusion: ci, commentId: previous?.commentId ?? null },
+      update: { model: d.modelName, promptVersion: PROMPT_VERSION, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens, diffTruncated: diffPlan.truncated, diffExcluded: diffPlan.excluded, ciConclusion: ci },
       select: { id: true, commentId: true },
     });
     results.push({ bounty, review, saved });
   }
-  await d.db.pullRequest.update({ where: { id: prId }, data: { diffHash: hash, headSha: sha } });
+  const openedAt = new Date(live.created_at);
+  await d.db.pullRequest.update({ where: { id: prId }, data: { diffHash: hash, headSha: sha, ...(Number.isNaN(openedAt.getTime()) ? {} : { createdAt: openedAt }) } });
 
   const sections = await Promise.all(results.map(async ({ bounty, review, saved }) => {
-    const siblings = await d.db.pullRequest.findMany({ where: { state: PullRequestState.OPEN, bounties: { some: { bountyId: bounty.id } } }, include: { reviews: { where: { bountyId: bounty.id }, orderBy: { createdAt: 'desc' }, take: 1 } } });
-    const rankables: Rankable[] = siblings.filter((p) => p.reviews[0]).map((p) => ({ id: String(p.id), verdict: p.reviews[0]!.verdict as Review['verdict'], score: p.reviews[0]!.score, ci: p.id === prId ? ci : 'none', submittedAt: new Date(live.created_at).getTime() }));
-    const order = rankPrs(rankables);
+    // same ranking as GET /bounties/:id (#97)
+    const ranks = await rankBountyPrs(d.db, bounty.id);
     const shownCount = patchFiles.filter((f) => !diffPlan.excluded.includes(f.path)).length;
-    return `### Bounty #${bounty.issueNumber}\n\n${renderReview(review, { rank: order.indexOf(String(prId)) + 1 || 1, of: Math.max(order.length, 1), sha, model: d.modelName })}${diffPlan.excluded.length === 0 && !diffPlan.truncated ? '' : `\n\n**Reviewed diff:** ${shownCount} of ${patchFiles.length} file(s) shown${diffPlan.truncated ? ' (diff truncated to budget)' : ''}${diffPlan.excluded.length ? `, ${diffPlan.excluded.length} excluded (locks, build output or over budget)` : ''}. Score reflects only the shown diff.`}`;
+    return `### Bounty #${bounty.issueNumber}\n\n${renderReview(review, { rank: ranks.get(String(prId)) ?? 1, of: Math.max(ranks.size, 1), sha, model: d.modelName })}${diffPlan.excluded.length === 0 && !diffPlan.truncated ? '' : `\n\n**Reviewed diff:** ${shownCount} of ${patchFiles.length} file(s) shown${diffPlan.truncated ? ' (diff truncated to budget)' : ''}${diffPlan.excluded.length ? `, ${diffPlan.excluded.length} excluded (locks, build output or over budget)` : ''}. Score reflects only the shown diff.`}`;
   }));
   const body = sections.join('\n\n');
 

@@ -79,6 +79,7 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
       {intent.state === 'open' && (
         <>
           {!csrf && <p className="muted"><a href={`/api/auth/login?next=${encodeURIComponent(`/fund/${intentId}`)}`}>Sign in with GitHub</a> as the person who requested this bounty to continue.</p>}
+          <WalletSelector />
           <label className="check"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Pay automatically when I merge a PR (recommended)</label>
           <p className="muted">{auto ? 'A relayer may release this bounty when you merge, capped by the escrow limits.' : 'You will sign the release yourself after merging.'}</p>
           {!tokens.some((t) => t.address === intent.token) && <p className="error" role="alert">This token is not available in the current configuration.</p>}

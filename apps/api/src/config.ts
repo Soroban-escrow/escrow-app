@@ -67,15 +67,21 @@ const schema = z.object({
   GITHUB_APP_PRIVATE_KEY: z.string().includes('PRIVATE KEY').optional(),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
   GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  GITHUB_API_URL: z.string().url().default('https://api.github.com'),
   ADMIN_GITHUB_IDS: z.string().regex(/^\d+(,\d+)*$/).optional(),
   ANTHROPIC_API_KEY: z.string().min(10).optional(),
   AI_MODEL: z.string().default('claude-sonnet-5-5'),
   AI_MAX_REVIEWS_PER_PR_PER_DAY: z.coerce.number().int().min(1).default(5),
   AI_MAX_REVIEWS_PER_REPO_PER_DAY: z.coerce.number().int().min(1).default(50),
+  AI_MAX_TOKENS_PER_DAY: z.coerce.number().int().min(1).default(500_000),
   EXPLORER_TX_URL_TEMPLATE: z.string().default('https://stellar.expert/explorer/testnet/tx/{hash}'),
   RELAYER_SECRET: z.string().regex(/^S[A-Z2-7]{55}$/).optional(),
   RELAYER_MIN_XLM_ALERT: z.coerce.number().default(50),
+  INDEXER_LAG_ALERT_LEDGERS: z.coerce.number().int().nonnegative().default(60),
+  INDEXER_LAG_ALERT_MINUTES: z.coerce.number().positive().default(5),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
+  /** #90: payload shape for ALERT_WEBHOOK_URL. `generic` keeps the original `{ text }` body. */
+  ALERT_WEBHOOK_FORMAT: z.enum(['slack', 'discord', 'generic']).default('generic'),
   /** A payout left SUBMITTED longer than this raises an alert with its bounty and tx hash (#87). */
   ALERT_SUBMITTED_STALE_MINUTES: z.coerce.number().positive().default(10),
   /** A payout that has failed this many times is marked FAILED instead of retrying again (#313). */

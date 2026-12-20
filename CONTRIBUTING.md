@@ -84,3 +84,21 @@ Changes to sensitive paths require approval from code owners:
 - `apps/api/src/auth/` - Authentication and authorization
 
 See `.github/CODEOWNERS` for details.
+
+
+## Container security maintenance
+
+The Dockerfile pins both Node base stages by digest. Dependabot should update the
+digest while retaining the human-readable `node:26-alpine` tag comment. Review
+the resulting digest against the official Node image before merging.
+
+The API service in `docker-compose.yml` runs with a read-only root filesystem,
+a writable `/tmp` tmpfs, all Linux capabilities dropped, and
+`no-new-privileges`. Keep application writes outside the image filesystem and
+use `/tmp` only for short-lived temporary files.
+
+Production deployments must preserve these properties. If the hosting platform
+cannot express the equivalent restrictions, deploy the image under a runtime
+policy that provides read-only root storage, `CAP_DROP=ALL`, and
+`no-new-privileges`; do not weaken the image or run it as root to work around
+the restriction.

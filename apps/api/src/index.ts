@@ -26,7 +26,7 @@ const store: DeliveryStore = {
 const chain = createChain({ rpcUrl: cfg.STELLAR_RPC_URL, networkPassphrase: cfg.STELLAR_NETWORK_PASSPHRASE, contractId: cfg.BOUNTY_CONTRACT_ID });
 await assertRpcNetworkPassphrase(chain.server, cfg.STELLAR_NETWORK_PASSPHRASE);
 // a late wallet link must continue payouts that were waiting for it (BUILD_SPEC 11.3)
-const gh = cfg.GITHUB_APP_ID && cfg.GITHUB_APP_PRIVATE_KEY ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY }) : null;
+const gh = cfg.GITHUB_APP_ID && cfg.GITHUB_APP_PRIVATE_KEY ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY, apiUrl: cfg.GITHUB_API_URL }) : null;
 const payoutDeps = {
   db, webUrl: cfg.WEB_PUBLIC_URL,
   chain: { getBounty: async (id: bigint) => { const b = await chain.getBounty(id); return { status: b.status.tag, relayerAllowed: b.relayer_allowed, maintainer: b.maintainer, winner: b.winner ?? null }; } },

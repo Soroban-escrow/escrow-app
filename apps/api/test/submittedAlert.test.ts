@@ -9,9 +9,9 @@ function fakeDb(submitted: { bountyId: bigint; txHash: string | null; updatedAt:
   return {
     payout: {
       count: async () => 0,
-      findMany: async ({ where }: { where: { status: unknown } }) => {
+      findMany: async ({ where }: { where: { status: unknown; updatedAt?: { lt: Date } } }) => {
         if (where.status === 'SUBMITTED') {
-          return submitted;
+          return submitted.filter((p) => p.updatedAt < where.updatedAt!.lt);
         }
         return [];
       },

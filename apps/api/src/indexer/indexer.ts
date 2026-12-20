@@ -128,6 +128,7 @@ export async function pollOnce(d: IndexerDeps, startLedgerFallback?: number): Pr
     const filters = [{ type: 'contract' as const, contractIds: [d.contractId] }];
     const res = await getEventsPage(d, saved, filters, startLedgerFallback);
     const applied: { bountyId: bigint; kind: string }[] = [];
+    let committedLedger = saved?.ledger ?? 0;
     await d.db.$transaction(async (tx) => {
       // follow the cursor, not just events: a quiet contract must still show an up-to-date ledger (health, lag alerts)
       let ledger = Math.max(saved?.ledger ?? 0, cursorLedger(res.cursor));
@@ -145,7 +146,9 @@ export async function pollOnce(d: IndexerDeps, startLedgerFallback?: number): Pr
         create: { id: CURSOR_ID, cursor: res.cursor, ledger },
         update: { cursor: res.cursor, ledger },
       });
+      committedLedger = ledger;
     });
+    d.log?.('indexer page committed', { ledger: committedLedger, lagLedgers: Math.max(0, res.latestLedger - committedLedger), events: res.events.length });
     for (const a of coalesceApplied(applied)) d.onApplied?.(a);
     seen += res.events.length;
     const caughtUp = cursorLedger(res.cursor) >= res.latestLedger - 1 || res.cursor === saved?.cursor;

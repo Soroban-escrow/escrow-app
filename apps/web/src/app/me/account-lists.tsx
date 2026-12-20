@@ -9,27 +9,31 @@ export interface Funded {
 export interface Earning { id: string; status: string; prNumber: number; txHash: string | null; lastError?: string | null; bounty: { issueTitle: string; amount: string; token: string; feeBps: number } }
 
 /** A list on the Account page: still loading, loaded (possibly empty), or failed to load. */
-export type ListState<T> = { kind: 'loading' } | { kind: 'ok'; items: T[] } | { kind: 'error' };
+export type ListState<T> = { kind: 'loading' } | { kind: 'ok'; items: T[]; nextCursor: string | null } | { kind: 'error' };
 
-/** Fetches a JSON list. A failed request, an error status or a body that is not a list is a failure, never an empty list. */
+/** Fetches a JSON list with pagination. A failed request, an error status or a body that is not an object with items is a failure. */
 export async function loadList<T>(url: string, fetchImpl: typeof fetch = (input, init) => fetch(input, init)): Promise<ListState<T>> {
   try {
     const r = await fetchImpl(url);
     if (!r.ok) return { kind: 'error' };
     const body: unknown = await r.json();
-    return Array.isArray(body) ? { kind: 'ok', items: body as T[] } : { kind: 'error' };
+    if (typeof body === 'object' && body !== null && 'items' in body && Array.isArray((body as { items?: unknown }).items)) {
+      return { kind: 'ok', items: (body as { items: T[] }).items, nextCursor: (body as { nextCursor?: string | null }).nextCursor ?? null };
+    }
+    return { kind: 'error' };
   } catch {
     return { kind: 'error' };
   }
 }
 
 /** Renders the loading, failed and empty states of a list; `children` renders the loaded items. */
-export function ListSection<T>({ state, what, empty, onRetry, children }: {
+export function ListSection<T>({ state, what, empty, onRetry, onLoadMore, children }: {
   state: ListState<T>;
   /** Lower-case name of the list for messages, e.g. "funded bounties". */
   what: string;
   empty: string;
   onRetry: () => void;
+  onLoadMore?: () => void;
   children: (items: T[]) => ReactNode;
 }) {
   if (state.kind === 'loading') return <p className="muted" aria-busy="true">Loading {what}…</p>;
@@ -42,18 +46,22 @@ export function ListSection<T>({ state, what, empty, onRetry, children }: {
     );
   }
   if (state.items.length === 0) return <p className="muted">{empty}</p>;
-  return <>{children(state.items)}</>;
+  return <>
+    {children(state.items)}
+    {state.nextCursor && onLoadMore && <button type="button" onClick={onLoadMore} style={{ marginTop: '1rem' }}>Load more</button>}
+  </>;
 }
 
-export function FundedList({ state, tokens, busy, onRetry, onAction }: {
+export function FundedList({ state, tokens, busy, onRetry, onAction, onLoadMore }: {
   state: ListState<Funded>;
   tokens: TokenInfo[];
   busy: boolean;
   onRetry: () => void;
   onAction: (id: string, kind: 'release' | 'refund') => void;
+  onLoadMore?: () => void;
 }) {
   return (
-    <ListSection state={state} what="funded bounties" empty="Nothing funded from this wallet yet." onRetry={onRetry}>
+    <ListSection state={state} what="funded bounties" empty="Nothing funded from this wallet yet." onRetry={onRetry} onLoadMore={onLoadMore}>
       {(items) => items.map((f) => (
         <div key={f.id} className="card">
           <div className="row"><a href={`/b/${f.id}`}>{f.issueTitle || `Bounty ${f.id}`}</a><span className="badge">{f.status}</span></div>
@@ -73,9 +81,9 @@ export function FundedList({ state, tokens, busy, onRetry, onAction }: {
   );
 }
 
-export function EarningsList({ state, tokens, onRetry }: { state: ListState<Earning>; tokens: TokenInfo[]; onRetry: () => void }) {
+export function EarningsList({ state, tokens, onRetry, onLoadMore }: { state: ListState<Earning>; tokens: TokenInfo[]; onRetry: () => void; onLoadMore?: () => void }) {
   return (
-    <ListSection state={state} what="contributor earnings" empty="No contributor payouts yet." onRetry={onRetry}>
+    <ListSection state={state} what="contributor earnings" empty="No contributor payouts yet." onRetry={onRetry} onLoadMore={onLoadMore}>
       {(items) => items.map((e) => (
         <div className="card" key={e.id}>
           <div className="row"><span>{e.bounty.issueTitle || `PR #${e.prNumber}`}</span><span className="badge">{e.status}</span></div>

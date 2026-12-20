@@ -7,12 +7,12 @@
 
 ## Running the processes
 - API: `pnpm --filter @skillescrow/api dev` (needs Postgres, Redis). Worker: `pnpm --filter @skillescrow/api worker` (indexer, webhook consumer, relayer when `RELAYER_SECRET` is set, alerts, reminders).
-- Alerts go to `ALERT_WEBHOOK_URL` (once per message per hour).
+- Alerts go to `ALERT_WEBHOOK_URL` (once per message per hour). Set `ALERT_WEBHOOK_FORMAT` to match the receiver: `slack` posts `{ text }`, `discord` posts `{ content }` with mentions disabled, and `generic` (the default) posts `{ text, message, source }`. Discord ignores a `{ text }` body, so a Discord webhook needs `discord`.
 - Health probes (API):
   - `GET /livez` is **liveness**. It checks the process only (always 200 while the server is up) and is not rate limited. Use it for restart decisions; an RPC blip or a lagging indexer must never restart a healthy API.
   - `GET /readyz` is **readiness**. It runs the dependency checks and returns 503 when the DB, RPC or Redis is down or the indexer is over 60 ledgers behind. Use it for traffic routing and alerting, never for restarts.
   - `GET /health` is kept as an alias of `/readyz` for existing monitors.
-  - `render.yaml` defines only the worker, which serves no HTTP, so it has no health check path. If the API is ever run as a Render web service, set `healthCheckPath: /livez`.
+  - `render.yaml` defines only the worker, which serves no HTTP, so it has no health check path. The `Dockerfile` defines a `HEALTHCHECK` against `http://127.0.0.1:3001/livez`; when running the worker command from the same image, disable it (`--no-healthcheck` / `healthcheck.disable: true` in compose) or replace it with a worker-specific check. If the API is ever run as a Render web service, set `healthCheckPath: /livez`.
 - Retry a failed payout from the admin page only when no tx hash is stored; otherwise verify the hash on chain first.
 - Web: `API_INTERNAL_URL` is baked in at `next build`; rebuild when it changes.
 
@@ -93,7 +93,7 @@ The webhook route also rejects a request without an `X-Hub-Signature-256: sha256
 - **When to escalate:** Several payouts giving up with the same error, or any error that suggests the relayer key or contract configuration is wrong.
 
 ### <a id="alert-indexer-lag"></a>`Indexer is <N> ledgers behind`
-- **What it means:** `latestLedger - IndexerCursor.ledger > 60` (~5 minutes behind chain tip).
+- **What it means:** `latestLedger - IndexerCursor.ledger` stayed above `INDEXER_LAG_ALERT_LEDGERS` for `INDEXER_LAG_ALERT_MINUTES`. The defaults are 60 ledgers for 5 minutes.
 - **Likely causes:** Worker process stopped/crashed, Stellar RPC rate limiting or downtime, or cursor fell outside RPC retention.
 - **First actions:** Check worker logs and RPC health (`GET /health`). Restart the worker if stopped; if the cursor is outside retention, the indexer replays from the last stored ledger and alerts with the skipped ledger gap (see below).
 - **When to escalate:** If lag continues growing despite a healthy worker and reachable RPC.

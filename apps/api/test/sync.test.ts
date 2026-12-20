@@ -1,7 +1,7 @@
 import { PullRequestState } from '@prisma/client';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db.js';
-import { githubNotifier, refreshBountyCard, type GithubApi } from '../src/github/sync.js';
+import { CARD_POSTING_LEASE_MS, githubNotifier, refreshBountyCard, type GithubApi } from '../src/github/sync.js';
 
 const db = createDb(process.env.TEST_DATABASE_URL ?? 'postgresql://skillescrow:skillescrow@localhost:5432/skillescrow_test');
 afterAll(() => db.$disconnect());
@@ -64,6 +64,47 @@ describe('refreshBountyCard', () => {
     expect(r.filter((x) => x === 'posted')).toHaveLength(1);
     expect(log.filter((l) => l.startsWith('post '))).toHaveLength(1); // one comment on GitHub, not three
     expect(log.filter((l) => l.startsWith('update '))).toHaveLength(2);
+  });
+  it('holds no database transaction open while calling GitHub (#96)', async () => {
+    let openTx = -1;
+    const slow: GithubApi = {
+      ...gh,
+      postComment: async (i, r, n, b) => {
+        const rows = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'`;
+        openTx = Number(rows[0]!.n);
+        return gh.postComment(i, r, n, b);
+      },
+    };
+    expect(await refreshBountyCard({ ...deps(), gh: slow }, 1n)).toBe('posted');
+    expect(openTx).toBe(0);
+    expect((await db.bounty.findUniqueOrThrow({ where: { id: 1n } })).cardPostingAt).toBeNull();
+  });
+  it('a failed post releases the posting claim so the next refresh posts (#96)', async () => {
+    const failing: GithubApi = { ...gh, postComment: async () => { throw new Error('GitHub 502'); } };
+    await expect(refreshBountyCard({ ...deps(), gh: failing }, 1n)).rejects.toThrow('GitHub 502');
+    const b = await db.bounty.findUniqueOrThrow({ where: { id: 1n } });
+    expect(b.cardPostingAt).toBeNull();
+    expect(b.cardCommentId).toBeNull();
+    expect(await refreshBountyCard(deps(), 1n)).toBe('posted');
+  });
+  it('waits for a fresh claim held elsewhere, then gives up without posting (#96)', async () => {
+    await db.bounty.update({ where: { id: 1n }, data: { cardPostingAt: new Date() } });
+    expect(await refreshBountyCard({ ...deps(), cardWaitMs: 50, sleep: async () => {} }, 1n)).toBe('skipped');
+    expect(log.filter((l) => l.startsWith('post '))).toHaveLength(0);
+  });
+  it('edits the card once the worker holding the claim stores its comment id (#96)', async () => {
+    await db.bounty.update({ where: { id: 1n }, data: { cardPostingAt: new Date() } });
+    let waits = 0;
+    const sleep = async () => {
+      if (++waits === 2) await db.bounty.update({ where: { id: 1n }, data: { cardCommentId: 777n, cardPostingAt: null } });
+    };
+    expect(await refreshBountyCard({ ...deps(), sleep }, 1n)).toBe('updated');
+    expect(log[0]).toMatch(/^update 777 :: /);
+  });
+  it('takes over a claim older than the lease, left by a worker that died mid-post (#96)', async () => {
+    await db.bounty.update({ where: { id: 1n }, data: { cardPostingAt: new Date(Date.now() - CARD_POSTING_LEASE_MS - 1000) } });
+    expect(await refreshBountyCard(deps(), 1n)).toBe('posted');
+    expect((await db.bounty.findUniqueOrThrow({ where: { id: 1n } })).cardCommentId).toBe(555n);
   });
   it('unknown bounty is skipped', async () => {
     expect(await refreshBountyCard(deps(), 99n)).toBe('skipped');

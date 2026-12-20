@@ -7,6 +7,7 @@ import { CopyButton } from '@/components/CopyButton';
 import { WalletReminder } from '@/components/WalletReminder';
 import { Deadline } from './deadline';
 import DisputeRequest from './DisputeRequest';
+import { orderByRank } from './rank';
 
 interface CriterionReview { criterion: string; status: 'met' | 'partial' | 'not_met' | 'unclear'; evidence: string; derived?: boolean }
 interface Review { verdict: string; score: number; flags: string[]; criteria?: CriterionReview[]; summary?: string }
@@ -14,12 +15,14 @@ interface Detail {
   id: string; issueNumber: number; issueTitle: string; issueUrl: string; amount: string; token: string; status: string;
   deadline: string; maintainer: string; criteria: string[]; relayerAllowed: boolean; feeBps: number; repo: { fullName: string };
   fundTx: string; closeTx: string | null;
-  prs: { id: string; number: number; authorLogin: string; state: string; reviews: Review[] }[];
+  /** #95: the issue was closed or deleted without a merged PR, or transferred elsewhere. */
+  issueClosedAt?: string | null; issueMovedTo?: string | null;
+  /** rank: position from the API's rankPrs ranking (same as the PR comment); null when unranked (#97). */
+  prs: { id: string; number: number; authorLogin: string; state: string; rank: number | null; reviews: Review[] }[];
   payouts: { status: string; prNumber: number; txHash: string | null }[];
 }
 
 const VERDICT: Record<string, string> = { likely_meets: 'Likely meets', partially_meets: 'Partially meets', does_not_meet: 'Does not meet', needs_human: 'Needs a human' };
-const ORDER = ['likely_meets', 'partially_meets', 'does_not_meet', 'needs_human'];
 const STEPS = ['Funded', 'In review', 'Merged', 'Paid'] as const;
 const PAYOUT: Record<string, string> = {
   PENDING_WALLET: 'Waiting for the author to link a wallet', QUEUED: 'Queued for release', SUBMITTED: 'Release submitted',
@@ -63,10 +66,8 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
   if (response.kind === 'unavailable') return <><h1>Temporarily unavailable</h1><p className="muted">The bounty service is unavailable. This is not a missing page; please retry shortly.</p></>;
   const b = response.data;
   const tokens: TokenInfo[] = config?.tokens ?? [];
-  const prs = [...b.prs].sort((x, y) => {
-    const rx = x.reviews[0], ry = y.reviews[0];
-    return (ORDER.indexOf(rx?.verdict ?? 'needs_human') - ORDER.indexOf(ry?.verdict ?? 'needs_human')) || ((ry?.score ?? 0) - (rx?.score ?? 0));
-  });
+  const prs = orderByRank(b.prs);
+  const rankedCount = prs.filter((p) => p.rank != null).length;
   const { steps: stepSet, done: stepDone, active: stepActive } = stepper(b);
 
   return (
@@ -107,6 +108,12 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
         ))}
       </ol>
       {NOTICE[b.status] && <p className="notice">{NOTICE[b.status]}</p>}
+      {b.issueClosedAt && (b.status === 'OPEN' || b.status === 'DISPUTED') && (
+        <p className="notice">The issue was closed without a merged pull request. The funds stay in escrow until the refund window opens, then the maintainer can refund them.</p>
+      )}
+      {b.issueMovedTo && /^https:\/\/github\.com\//.test(b.issueMovedTo) && (
+        <p className="notice">This issue was moved to <a href={b.issueMovedTo} rel="noreferrer noopener">{b.issueMovedTo.replace('https://github.com/', '')}</a>. The bounty stays tied to the original issue.</p>
+      )}
       {(b.status === 'OPEN' || b.status === 'DISPUTED') && <DisputeRequest bountyId={b.id} />}
 
       <WalletReminder prAuthors={b.prs.map((p) => p.authorLogin)} />
@@ -128,14 +135,14 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
         <>
           <p className="muted small">Ranked by an AI review against the criteria. It is advisory only; the maintainer decides by merging.</p>
           <ol className="prs">
-            {prs.map((p, i) => {
+            {prs.map((p) => {
               const r = p.reviews[0];
               return (
                 <li key={p.id} className="card pr-row">
-                  <span className="rank" aria-hidden="true">{i + 1}</span>
+                  <span className="rank" aria-hidden="true">{p.rank ?? '–'}</span>
                   <span>
                     <span className="pr-title">#{p.number} by {p.authorLogin}</span>
-                    <span className="muted small"> · Rank {i + 1} of {prs.length} · {p.state}</span>
+                    <span className="muted small">{p.rank != null ? ` · Rank ${p.rank} of ${rankedCount}` : ''} · {p.state}</span>
                   </span>
                   <span className={`verdict ${r?.verdict ?? ''}`}>{r ? `${VERDICT[r.verdict] ?? r.verdict} (${r.score})` : 'Not reviewed yet'}</span>
                   {r && <span className="score" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, r.score))}%` }} /></span>}

@@ -2,6 +2,7 @@
 import * as freighter from './freighter';
 import { reporter } from './monitoring';
 import { withWalletStep } from './monitoring/steps';
+import * as xbull from './xbull';
 
 export type WalletAdapter = {
   id: string;
@@ -16,10 +17,16 @@ export type WalletAdapter = {
  * to Freighter. Other Stellar wallets can register an adapter at startup
  * without changing funding, linking, release, or refund flows.
  */
-const adapters: WalletAdapter[] = [{
-  id: 'freighter', name: 'Freighter', connect: freighter.connect,
-  signMessage: freighter.signLinkMessage, signTransaction: freighter.signTx,
-}];
+const adapters: WalletAdapter[] = [
+  {
+    id: 'freighter', name: 'Freighter', connect: freighter.connect,
+    signMessage: freighter.signLinkMessage, signTransaction: freighter.signTx,
+  },
+  {
+    id: 'xbull', name: 'xBull', connect: xbull.connect,
+    signMessage: xbull.signLinkMessage, signTransaction: xbull.signTx,
+  },
+];
 
 export function registerWalletAdapter(adapter: WalletAdapter) {
   if (!adapters.some((item) => item.id === adapter.id)) adapters.push(adapter);

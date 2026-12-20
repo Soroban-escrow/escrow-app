@@ -4,6 +4,8 @@ export interface CardInput {
   id: bigint; status: 'OPEN' | 'RELEASED' | 'REFUNDED' | 'DISPUTED' | 'RESOLVED';
   amount: bigint; symbol: string; deadline: Date; relayerAllowed: boolean;
   criteria: string[]; issueNumber: number; webUrl: string;
+  /** #95: the issue was closed without a merged linked PR. */
+  issueClosed?: boolean;
 }
 
 const BADGE = { OPEN: '🟢 Open', RELEASED: '✅ Paid', REFUNDED: '↩️ Refunded', DISPUTED: '⚠️ Disputed', RESOLVED: '⚖️ Resolved' } as const;
@@ -17,7 +19,10 @@ export function renderCard(c: CardInput): string {
     `**Deadline:** ${c.deadline.toISOString().slice(0, 10)} · **Release on merge:** ${c.relayerAllowed ? 'automatic' : 'maintainer signs'}`,
   ];
   if (c.criteria.length) lines.push('', '**Acceptance criteria**', ...c.criteria.map((x) => `- ${esc(x)}`));
-  if (c.status === 'OPEN') {
+  const live = c.status === 'OPEN' || c.status === 'DISPUTED';
+  if (c.issueClosed && live) {
+    lines.push('', `**Issue closed** without a merged pull request. The funds stay in escrow until the refund window opens on ${c.deadline.toISOString().slice(0, 10)}; the maintainer can then refund them. Reopen the issue to accept pull requests again.`);
+  } else if (c.status === 'OPEN') {
     lines.push('', `**How to claim:** open a PR that says \`Closes #${c.issueNumber}\`. Link your wallet at ${c.webUrl}/me before the merge to be paid instantly.`);
   }
   lines.push('', `[Bounty details](${c.webUrl}/b/${c.id})`);

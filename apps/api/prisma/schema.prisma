@@ -118,6 +118,10 @@ model Bounty {
   issueNumber        Int
   issueTitle         String
   issueUrl           String
+  /// #95: closed or deleted without a merged linked PR (funds stay in escrow); cleared on reopen.
+  issueClosedAt      DateTime?
+  /// #95: the issue was transferred to this URL; issueUrl keeps the original.
+  issueMovedTo       String?
   criteria           String[]
   maintainer         String
   maintainerGithubId BigInt?
@@ -132,6 +136,8 @@ model Bounty {
   fundTx             String
   closeTx            String?
   cardCommentId      BigInt?
+  /// #96: set while one worker posts the card; cleared once cardCommentId is stored.
+  cardPostingAt      DateTime?
   lastEventId        String?
   createdAt          DateTime
   updatedAt          DateTime     @updatedAt
@@ -159,6 +165,8 @@ model PullRequest {
   headSha        String
   state          PullRequestState
   mergedAt       DateTime?
+  /// #97: when the PR was opened (ranking tie-break). Null for rows stored before #97.
+  createdAt      DateTime?
   diffHash       String?
   reviews        AiReview[]
   bounties       PullRequestBounty[]
@@ -192,6 +200,8 @@ model AiReview {
   // #324: what part of the diff the model actually saw.
   diffTruncated Boolean   @default(false)
   diffExcluded   String[]  @default([])
+  /// #97: CI conclusion the review saw (success, failure, pending, none); used for ranking.
+  ciConclusion String?
   commentId    BigInt?
   createdAt    DateTime    @default(now())
   @@unique([prId, headSha, bountyId])

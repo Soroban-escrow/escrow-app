@@ -15,6 +15,8 @@ export interface AlertInputs {
   submittedStaleMinutes?: number;
   /** #314: called with the relayer balance on every pass, so the metrics gauge tracks it. Best effort. */
   recordRelayerBalance?: (xlm: number) => Promise<void>;
+  indexerLagAlertLedgers?: number;
+  lagMonitor?: (lag: number, now: Date) => boolean;
 }
 
 const HOUR_MS = 3600e3;
@@ -46,9 +48,10 @@ export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   }
 
   const cursor = await a.db.indexerCursor.findUnique({ where: { id: 'bounty_escrow' } });
-  if (a.latestLedger !== undefined && cursor && a.latestLedger - cursor.ledger > 60) {
-    // 60 ledgers is about 5 minutes
-    out.push(`Indexer is ${a.latestLedger - cursor.ledger} ledgers behind — see ${RUNBOOK_URL}#alert-indexer-lag`);
+  const lag = a.latestLedger !== undefined && cursor ? Math.max(0, a.latestLedger - cursor.ledger) : 0;
+  const overThreshold = lag > (a.indexerLagAlertLedgers ?? 60);
+  if (a.lagMonitor ? a.lagMonitor(overThreshold ? lag : 0, now) : overThreshold) {
+    out.push(`Indexer is ${lag} ledgers behind — see ${RUNBOOK_URL}#alert-indexer-lag`);
   }
   const stale = await a.db.dispute.count({ where: { status: { in: [DisputeStatus.REQUESTED, DisputeStatus.OPENED_ONCHAIN] }, createdAt: { lt: new Date(now.getTime() - DISPUTE_REVIEW_HOURS * HOUR_MS) } } });
   if (stale > 0) out.push(`${stale} dispute(s) older than ${DISPUTE_REVIEW_HOURS} h — see ${RUNBOOK_URL}#alert-disputes-overdue`);
@@ -73,21 +76,28 @@ export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   return out;
 }
 
-/** Shared cooldown contract used by in-memory and Redis alert stores. */
+/** Requires continuously elevated lag for the configured duration before alerting. */
+export function indexerLagMonitor(minutes: number): (lag: number, now: Date) => boolean {
+  let breachedAt: number | undefined;
+  return (lag, now) => {
+    if (lag <= 0) { breachedAt = undefined; return false; }
+    breachedAt ??= now.getTime();
+    return now.getTime() - breachedAt >= minutes * 60_000;
+  };
+}
+
+export const ALERT_COOLDOWN_MS = HOUR_MS;
 export interface AlertCooldownStore {
   claim(message: string, now: number, cooldownMs: number): Promise<boolean>;
 }
-export const ALERT_COOLDOWN_MS = HOUR_MS;
 export function memoryCooldown(): AlertCooldownStore {
   const sent = new Map<string, number>();
-  return {
-    async claim(message, now, cooldownMs) {
-      const last = sent.get(message);
-      if (last !== undefined && last + cooldownMs > now) return false;
-      sent.set(message, now);
-      return true;
-    },
-  };
+  return { async claim(message, now, cooldownMs) {
+    const last = sent.get(message);
+    if (last !== undefined && last + cooldownMs > now) return false;
+    sent.set(message, now);
+    return true;
+  } };
 }
 
 /** Minimal slice of ioredis we need (keeps the alert code easy to fake in tests). */
@@ -111,6 +121,36 @@ export function redisCooldown(redis: RedisCooldownClient): AlertCooldownStore {
   };
 }
 
+/** Payload shape posted to ALERT_WEBHOOK_URL (#90). */
+export const ALERT_WEBHOOK_FORMATS = ['slack', 'discord', 'generic'] as const;
+export type AlertWebhookFormat = (typeof ALERT_WEBHOOK_FORMATS)[number];
+
+/** Discord rejects `content` longer than this. */
+const DISCORD_CONTENT_MAX = 2000;
+
+/**
+ * The JSON body for one alert in the receiver's format:
+ * - slack: an incoming-webhook message, `{ text }`.
+ * - discord: a webhook message, `{ content, username, allowed_mentions }`. Mentions are disabled so
+ *   alert text (which can echo user input) can never ping @everyone or a role.
+ * - generic: `{ text, message, source }`. `text` keeps the payload the API sent before #90.
+ */
+export function alertPayload(format: AlertWebhookFormat, message: string): Record<string, unknown> {
+  const text = `SkillEscrow: ${message}`;
+  switch (format) {
+    case 'slack':
+      return { text };
+    case 'discord':
+      return {
+        content: text.length > DISCORD_CONTENT_MAX ? `${text.slice(0, DISCORD_CONTENT_MAX - 1)}…` : text,
+        username: 'SkillEscrow',
+        allowed_mentions: { parse: [] },
+      };
+    case 'generic':
+      return { text, message, source: 'skillescrow' };
+  }
+}
+
 /** Sends alerts to the webhook, at most once per message per cooldown. */
 export function alertSender(
   url: string | undefined,
@@ -118,12 +158,15 @@ export function alertSender(
   cooldownMs = ALERT_COOLDOWN_MS,
   fetchImpl: typeof fetch = fetch,
   store: AlertCooldownStore = memoryCooldown(),
+  format: AlertWebhookFormat = 'generic',
 ) {
   return async (messages: string[], now = Date.now()) => {
     for (const m of messages) {
-      if (!await store.claim(m, now, cooldownMs)) continue;
+      // The measured lag changes each minute; keep its cooldown key stable.
+      const key = m.startsWith('Indexer is ') && m.includes(' ledgers behind') ? 'indexer_lag' : m;
+      if (!await store.claim(key, now, cooldownMs)) continue;
       log('ALERT', m);
-      if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: `SkillEscrow: ${m}` }) }).catch(() => {});
+      if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(alertPayload(format, m)) }).catch(() => {});
     }
   };
 }
