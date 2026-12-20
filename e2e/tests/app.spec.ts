@@ -22,7 +22,22 @@ test.describe('accessibility gate', () => {
   }
 });
 
+test.describe('security headers', () => {
+  test('X-Powered-By header is not present', async ({ page }) => {
+    const response = await page.goto('/');
+    const headers = response?.headers() ?? {};
+    expect('x-powered-by' in headers).toBe(false);
+  });
+});
+
 test.describe('public pages', () => {
+  test('skip-to-content link appears on first Tab press and targets #main (#277)', async ({ page }) => {
+    await page.goto('/');
+    await page.keyboard.press('Tab');
+    const skip = page.getByRole('link', { name: 'Skip to content' });
+    await expect(skip).toBeFocused();
+    await expect(skip).toBeVisible();
+  });
   test('home lists open bounties, newest first, with amounts and PR counts', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Open bounties' })).toBeVisible();
@@ -113,6 +128,15 @@ test.describe('public pages', () => {
     await expect(page.locator('a.card')).toContainText('Refunded bounty');
     await page.getByLabel('Status').selectOption('disputed'); await page.getByRole('button', { name: 'Apply' }).click();
     await expect(page.locator('a.card')).toContainText('Disputed bounty');
+    await page.getByLabel('Status').selectOption('resolved'); await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(page.locator('a.card')).toContainText('Resolved bounty');
+  });
+  test('filters by Resolved status', async ({ page }) => {
+    await page.goto('/');
+    await page.getByLabel('Status').selectOption('resolved');
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(page.locator('a.card')).toContainText('Resolved bounty');
+    await expect(page).toHaveURL(/status=resolved/);
   });
 
   test('round-trips filters through the URL and browser back button', async ({ page }) => {
@@ -137,9 +161,16 @@ test.describe('public pages', () => {
       await db.query(`DELETE FROM "Bounty" WHERE id BETWEEN 1000 AND 1020`);
       for (let id = 1000; id <= 1020; id++) await db.query(`INSERT INTO "Bounty"(id,"repoId","issueNumber","issueTitle","issueUrl",criteria,maintainer,token,amount,"feeBps",deadline,"relayerAllowed",status,"fundTx","createdAt","updatedAt") VALUES ($1,100,$2,$3,'https://github.com/acme/widgets/issues/1','{}','GMAINT','CUSDCE2E','500000000',300,now()+interval '5 days',true,'OPEN','tx',now(),now())`, [id, id, `Pagination item ${id}`]);
       await page.goto('/?token=CUSDCE2E');
-      await expect(page.locator('a.card')).toHaveCount(20); await page.getByRole('link', { name: 'Next page' }).click();
+      await expect(page.locator('a.card')).toHaveCount(20);
+      await expect(page.locator('a.card').first()).toContainText('Pagination item 1020');
+      await page.getByRole('link', { name: 'Next page' }).click();
       await expect(page.locator('a.card')).toHaveCount(4); await expect(page).toHaveURL(/token=CUSDCE2E/);
-      await page.getByRole('link', { name: 'Previous page' }).click(); await expect(page.locator('a.card')).toHaveCount(20);
+      await page.getByRole('link', { name: 'Previous page' }).click();
+      await expect(page.locator('a.card')).toHaveCount(20); await expect(page.locator('a.card').first()).toContainText('Pagination item 1020');
+      await page.getByRole('link', { name: 'Next page' }).click();
+      await expect(page.locator('a.card')).toHaveCount(4);
+      await page.getByRole('link', { name: 'Previous page' }).click();
+      await expect(page.locator('a.card')).toHaveCount(20); await expect(page).toHaveURL(/token=CUSDCE2E/);
     } finally { await db.query(`DELETE FROM "Bounty" WHERE id BETWEEN 1000 AND 1020`); await db.end(); }
   });
 });
@@ -197,6 +228,24 @@ async function freshDispute() {
   await db.query(`INSERT INTO "Dispute"(id,"bountyId","openedByGithubId",reason,evidence,status,"createdAt","updatedAt") VALUES ('disputeaaaaaaaaaa1',3,55,'Merged PR was not paid','{}','REQUESTED',now()-interval '40 hours',now())`);
   await db.end();
 }
+
+test.describe('dispute request', () => {
+  test('signed-in maintainer can submit a dispute from the bounty page', async ({ page }) => {
+    await signIn(page, 'user');
+    await page.goto('/b/1');
+    await expect(page.getByRole('heading', { name: 'Request a dispute' })).toBeVisible();
+    await page.getByLabel('Dispute reason').fill('The merged work did not satisfy the acceptance criteria.');
+    await page.getByRole('button', { name: 'Request dispute' }).click();
+    await expect(page.getByRole('status')).toContainText('Dispute request sent to the review queue.');
+  });
+
+  test('signed-out visitor sees a sign-in link instead of submitting', async ({ page }) => {
+    await page.goto('/b/1');
+    await expect(page.getByRole('heading', { name: 'Request a dispute' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Sign in with GitHub' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Request dispute' })).toBeDisabled();
+  });
+});
 
 test.describe('admin', () => {
   test('non-admins are turned away', async ({ page }) => {
@@ -455,6 +504,48 @@ test.describe('bounty page status variations', () => {
     await page.goto('/b/7');
     await expect(page.locator('.status.resolved')).toBeVisible();
     await expect(page.getByText('An arbiter resolved a dispute')).toBeVisible();
+  });
+});
+
+test.describe('dispute request form', () => {
+  test('signed-out visitor sees the sign-in prompt', async ({ page }) => {
+    await page.goto('/b/1');
+    await expect(page.getByRole('heading', { name: 'Request a dispute' })).toBeVisible();
+    const textarea = page.getByLabel('Dispute reason');
+    const button = page.getByRole('button', { name: 'Request dispute' });
+    await expect(textarea).toBeDisabled();
+    await expect(button).toBeDisabled();
+  });
+
+  test('signed-in maintainer can submit a dispute reason and see confirmation', async ({ page }) => {
+    await signIn(page, 'user');
+    await page.goto('/b/1');
+    let submitted: Record<string, unknown> | undefined;
+    await page.route('**/api/bounties/1/dispute', (r) => { submitted = r.request().postDataJSON(); return r.fulfill({ json: {} }); });
+    await expect(page.getByRole('heading', { name: 'Request a dispute' })).toBeVisible();
+    await page.getByLabel('Dispute reason').fill('PR was merged but not paid as expected');
+    await page.getByRole('button', { name: 'Request dispute' }).click();
+    await expect(page.getByRole('status')).toContainText('Dispute request sent to the review queue.');
+    expect(submitted).toMatchObject({ reason: 'PR was merged but not paid as expected' });
+  });
+
+  test('second dispute submit shows existing request message', async ({ page }) => {
+    await signIn(page, 'user');
+    await page.goto('/b/1');
+    let callCount = 0;
+    await page.route('**/api/bounties/1/dispute', async (r) => {
+      callCount++;
+      if (callCount === 1) return r.fulfill({ json: {} });
+      return r.fulfill({ status: 400, json: { error: { message: 'A dispute request already exists for this bounty' } } });
+    });
+    const textarea = page.getByLabel('Dispute reason');
+    const button = page.getByRole('button', { name: 'Request dispute' });
+    await textarea.fill('First dispute reason');
+    await button.click();
+    await expect(page.getByRole('status')).toContainText('Dispute request sent');
+    await textarea.fill('Second dispute reason');
+    await button.click();
+    await expect(page.getByRole('status')).toContainText('already exists');
   });
 });
 

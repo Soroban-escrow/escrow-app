@@ -1,5 +1,5 @@
 import type { Db } from '../db.js';
-import { relayRelease, type PayoutDeps } from './payout.js';
+import { gaveUpError, maxAttemptsOf, relayRelease, type PayoutDeps } from './payout.js';
 import type { RelayerPort } from './ports.js';
 import { abortableSleep, loopDelayMs } from '../ops/loopTiming.js';
 
@@ -65,7 +65,9 @@ async function withDeadline<T>(work: Promise<T>, ms: number, bountyId: bigint): 
  * sequence numbers never race). A payout that outlives `limits.payoutTimeoutMs` is recorded
  * as a transient failure and backs off. The pass stops starting new payouts once it has run
  * `limits.budgetMs`; the rest stay due for the next pass. Backoff deadlines live on the Payout
- * row, so a restart or deploy cannot make every backing-off payout retry at once.
+ * row, so a restart or deploy cannot make every backing-off payout retry at once. A payout
+ * whose attempts reach `d.maxAttempts` (PAYOUT_MAX_ATTEMPTS) is marked FAILED with its last error,
+ * which the alert collector reports, instead of retrying forever (#313).
  *
  * `retryAt` is an optional in-memory mirror kept for callers that observe it; the query and
  * the persisted `nextAttemptAt` are the source of truth.
@@ -87,6 +89,7 @@ export async function relayerPass(
     take: 20,
   });
   const startedAt = now();
+  const maxAttempts = maxAttemptsOf(d);
   if (due.length > 0) {
     // due is oldest first, so its head is the oldest payout waiting on this pass.
     log?.('relayer oldest due payout', { ageMs: startedAt - due[0]!.createdAt.getTime(), due: due.length });
@@ -105,10 +108,25 @@ export async function relayerPass(
       await d.db.payout.update({ where: { id: p.id }, data: { nextAttemptAt: null } });
       log?.('relayer', { bounty: String(p.bountyId), result: res });
     } catch (e) {
-      const next = now() + backoffMs(p.attempts + 1);
+      const error = e instanceof Error ? e.message : String(e);
+      // relayRelease counts failed submissions itself; failures before that (RPC reads, timeouts) are
+      // counted here, so every failed pass over a payout counts exactly once (#313).
+      const row = await d.db.payout.findUnique({ where: { id: p.id }, select: { attempts: true } });
+      const attempts = Math.max(row?.attempts ?? 0, p.attempts + 1);
+      if (attempts >= maxAttempts) {
+        retryAt?.delete(p.id);
+        // guarded: never overwrite a payout that settled (or was failed) while this one errored
+        await d.db.payout.updateMany({
+          where: { id: p.id, status: { in: ['QUEUED', 'SUBMITTED'] } },
+          data: { status: 'FAILED', attempts, nextAttemptAt: null, lastError: gaveUpError(attempts, error) },
+        });
+        log?.('relayer gave up on payout', { bounty: String(p.bountyId), attempts, error });
+        continue;
+      }
+      const next = now() + backoffMs(attempts);
       retryAt?.set(p.id, next);
-      await d.db.payout.update({ where: { id: p.id }, data: { nextAttemptAt: new Date(next) } });
-      log?.('relayer transient failure', { bounty: String(p.bountyId), nextAt: new Date(next).toISOString(), error: e instanceof Error ? e.message : String(e) });
+      await d.db.payout.update({ where: { id: p.id }, data: { nextAttemptAt: new Date(next), attempts, lastError: error } });
+      log?.('relayer transient failure', { bounty: String(p.bountyId), attempts, maxAttempts, nextAt: new Date(next).toISOString(), error });
     }
   }
   return n;

@@ -146,10 +146,12 @@ describe('relayRelease', () => {
     const { r } = relayer();
     expect(await relayRelease(deps(), r, 1n)).toBe('FAILED');
   });
-  it('gives up after 5 transient attempts', async () => {
+  it('gives up after PAYOUT_MAX_ATTEMPTS transient attempts, keeping the last error (#313)', async () => {
     const { r } = relayer({ submitRelease: async () => { throw new Error('rpc'); } });
-    for (let i = 0; i < 4; i++) await expect(relayRelease(deps(), r, 1n)).rejects.toThrow();
-    expect(await relayRelease(deps(), r, 1n)).toBe('FAILED');
+    const limited = { ...deps(), maxAttempts: 5 };
+    for (let i = 0; i < 4; i++) await expect(relayRelease(limited, r, 1n)).rejects.toThrow();
+    expect(await relayRelease(limited, r, 1n)).toBe('FAILED');
+    expect((await db.payout.findFirstOrThrow()).lastError).toBe('gave up after 5 attempts: rpc');
   });
   it('re-reads the chain: not open or relayer not allowed means FAILED, nothing submitted', async () => {
     chainState.status = 'Refunded';

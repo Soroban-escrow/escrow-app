@@ -1,5 +1,9 @@
 import { Client, type Bounty, type Config, type TokenLimits } from '@skillescrow/contract-client';
-import { rpc, TransactionBuilder, Transaction } from '@stellar/stellar-sdk';
+import { Address, rpc, TransactionBuilder, Transaction } from '@stellar/stellar-sdk';
+import { ALLOWED_CONTRACT_FUNCTIONS } from './allowlist.js';
+import { SubmitTxError } from './errors.js';
+
+export { ALLOWED_CONTRACT_FUNCTIONS, type AllowedCallerRole } from './allowlist.js';
 
 export interface ChainConfig {
   rpcUrl: string;
@@ -7,9 +11,15 @@ export interface ChainConfig {
   contractId: string;
 }
 
+export async function assertRpcNetworkPassphrase(server: Pick<rpc.Server, 'getNetwork'>, expected: string): Promise<void> {
+  const network = await server.getNetwork();
+  if (network.passphrase !== expected) {
+    throw new Error(`Stellar network passphrase mismatch: configured ${JSON.stringify(expected)}, RPC reports ${JSON.stringify(network.passphrase)}`);
+  }
+}
+
 const SUBMIT_RETRY_ATTEMPTS = 3;
 const SUBMIT_RETRY_DELAY_MS = 500;
-const ALLOWED_CONTRACT_FUNCTIONS = new Set(['fund_bounty', 'release', 'refund', 'open_dispute', 'resolve']);
 
 function assertAllowedContractCall(op: any, contractId: string) {
   const func = op.func;
@@ -18,7 +28,9 @@ function assertAllowedContractCall(op: any, contractId: string) {
   const target = Address.fromScAddress(invoke.contractAddress).toString();
   if (target !== contractId) throw new Error('contract not allowed');
   const fn = typeof invoke.functionName === 'string' ? invoke.functionName : invoke.functionName.toString();
-  if (!ALLOWED_CONTRACT_FUNCTIONS.has(fn)) throw new Error('function not allowed');
+  if (!Object.prototype.hasOwnProperty.call(ALLOWED_CONTRACT_FUNCTIONS, fn)) {
+    throw new Error('function not allowed');
+  }
 }
 
 export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
@@ -98,6 +110,23 @@ export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
       return tx.toXDR();
     },
 
+    /** Winner-signed claim for credited payouts whose direct transfer was blocked (#307). */
+    async buildClaimTx(winner: string, bountyId: bigint): Promise<string> {
+      const c = client(winner) as unknown as {
+        claim?: (args: { winner: string; bounty_id: bigint }) => Promise<{
+          simulation?: rpc.Api.SimulateTransactionResponse;
+          toXDR: () => string;
+        }>;
+      };
+      if (typeof c.claim !== 'function') {
+        throw new Error('claim is not available on the contract client');
+      }
+      const tx = await c.claim({ winner, bounty_id: bountyId });
+      const sim = tx.simulation;
+      if (sim && rpc.Api.isSimulationError(sim)) throw new Error(`simulation failed: ${sim.error}`);
+      return tx.toXDR();
+    },
+
     /** Relays a signed transaction. Only single-operation calls to our contract are accepted. */
     async submitSigned(xdr: string, expectedSource?: string): Promise<string> {
       const tx = TransactionBuilder.fromXDR(xdr, cfg.networkPassphrase);
@@ -130,5 +159,38 @@ export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
         delay = Math.min(delay * 1.5, 4000);
       }
     },
+  };
+}
+
+export interface TrustlineCheckConfig {
+  /** Horizon base URL, e.g. https://horizon-testnet.stellar.org */
+  horizonUrl: string;
+  /** contract id of the USDC Stellar Asset Contract (TOKEN_USDC_CONTRACT_ID); payouts in it need a trustline */
+  usdcToken: string;
+  /** expected USDC issuer; when set, a USDC trustline to another issuer does not count */
+  usdcIssuer?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/** Reasons a winner's wallet cannot receive a USDC payout; shown to the contributor on /me (#315). */
+export const NO_ACCOUNT_REASON = 'Your wallet is not funded on the Stellar network yet, so it cannot hold USDC. Fund it with XLM and add a USDC trustline.';
+export const NO_TRUSTLINE_REASON = 'Your wallet has no USDC trustline, so it cannot receive a USDC payout. Add a USDC trustline to it.';
+
+/**
+ * Checks via Horizon that a wallet can hold the payout token before the relayer submits a release (#315).
+ * Resolves null when it can (or when the token is not USDC: native XLM needs no trustline), the reason
+ * when it cannot. Horizon errors other than a missing account are thrown, so the payout retries.
+ */
+export function trustlineCheck(cfg: TrustlineCheckConfig) {
+  const fetchImpl = cfg.fetchImpl ?? fetch;
+  const base = cfg.horizonUrl.replace(/\/+$/, '');
+  return async (winner: string, token: string): Promise<string | null> => {
+    if (!cfg.usdcToken || token !== cfg.usdcToken) return null;
+    const res = await fetchImpl(`${base}/accounts/${encodeURIComponent(winner)}`);
+    if (res.status === 404) return NO_ACCOUNT_REASON;
+    if (!res.ok) throw new Error(`Horizon returned ${res.status} while checking the winner's USDC trustline`);
+    const account = (await res.json()) as HorizonAccount;
+    const opts = cfg.usdcIssuer ? { usdcIssuer: cfg.usdcIssuer } : {};
+    return checkWalletBalances(account, 'USDC', opts).hasUsdcTrustline ? null : NO_TRUSTLINE_REASON;
   };
 }

@@ -7,7 +7,10 @@ export type ChainEvent =
   | { kind: 'claimed'; id: bigint; winner: string; amount: bigint }
   | { kind: 'refunded'; id: bigint; amount: bigint }
   | { kind: 'disputed'; id: bigint; caller: string }
-  | { kind: 'resolved'; id: bigint; winner: string | null; winnerNet: bigint; fee: bigint; maintainerAmount: bigint };
+  | { kind: 'resolved'; id: bigint; winner: string | null; winnerNet: bigint; fee: bigint; maintainerAmount: bigint }
+  | { kind: 'topped_up'; id: bigint; amount: bigint }
+  | { kind: 'deadline_extended'; id: bigint; deadline: bigint }
+  | { kind: 'dispute_expired'; id: bigint };
 
 export interface RawEvent {
   id: string;
@@ -24,6 +27,7 @@ export function decodeEvent(raw: Pick<RawEvent, 'topic' | 'value'>): ChainEvent 
     if (topics[0] !== 'bounty' || typeof topics[1] !== 'string') return null;
     const name = topics[1];
     if (!['funded', 'released', 'released_split', 'claimed', 'refunded', 'disputed', 'resolved'].includes(name)) return null;
+    if (!['funded', 'released', 'refunded', 'disputed', 'resolved', 'topped_up', 'deadline_extended', 'dispute_expired'].includes(name)) return null;
     const id = topics[2];
     if (typeof id !== 'bigint') return null;
     const native = scValToNative(raw.value);
@@ -59,6 +63,12 @@ export function decodeEvent(raw: Pick<RawEvent, 'topic' | 'value'>): ChainEvent 
         return { kind: 'refunded', id, amount: big('amount') };
       case 'disputed':
         return { kind: 'disputed', id, caller: str('caller') };
+      case 'topped_up':
+        return { kind: 'topped_up', id, amount: big('amount') };
+      case 'deadline_extended':
+        return { kind: 'deadline_extended', id, deadline: big('deadline') };
+      case 'dispute_expired':
+        return { kind: 'dispute_expired', id };
       default:
         return {
           kind: 'resolved', id, winner: typeof v['winner'] === 'string' ? v['winner'] : null,

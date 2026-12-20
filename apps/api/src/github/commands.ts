@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { DisputeStatus } from '@prisma/client';
+import { DisputeStatus, type BountyStatus, type PayoutStatus } from '@prisma/client';
 import { formatCommandHelp, fromBaseUnits, parseCommand } from '@skillescrow/shared';
 import type { Db } from '../db.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
@@ -24,6 +24,8 @@ export interface CommandDeps {
   now?: () => Date;
   /** schedules an immediate forced re-review of a PR (wired to the review queue) */
   requestReview?: (prId: bigint) => Promise<void>;
+  /** #93: minimum time between two `/bounty status` replies on the same issue. Default 5 minutes. */
+  statusCooldownMs?: number;
 }
 
 export interface IssueCommentPayload {
@@ -88,6 +90,7 @@ export async function handleIssueComment(d: CommandDeps, p: IssueCommentPayload)
   }
 
   if (cmd.kind === 'dispute') return handleDispute(d, p, inst, reply, cmd.reason);
+  if (cmd.kind === 'status') return handleStatus(d, p, reply);
 
   // fund
   const perm = await d.gh.getPermission(inst, repo, p.comment.user.login);
@@ -113,13 +116,23 @@ export async function handleIssueComment(d: CommandDeps, p: IssueCommentPayload)
     `**Bounty requested: ${fromBaseUnits(cmd.amount, 7, 2)} ${cmd.token}**, open for ${cmd.days} days.\n\n` +
       `@${p.comment.user.login}, [fund this bounty](${link}) to activate it (link valid 24 h).`,
   );
-  await d.db.fundingIntent.create({
-    data: {
-      id, repoId: BigInt(p.repository.id), issueNumber: p.issue.number, requestedBy: BigInt(p.comment.user.id),
-      token: tok.address, amount: cmd.amount.toString(), durationDays: cmd.days, commentId,
-      expiresAt: new Date(now.getTime() + 24 * 3600 * 1000),
-    },
-  });
+  const repoId = BigInt(p.repository.id);
+  const requestedBy = BigInt(p.comment.user.id);
+  await d.db.$transaction([
+    // #92: a new /bounty replaces this requester's earlier links on the issue. Expiring them makes
+    // the funding routes refuse them; the comment sweep (#91) then marks their comments replaced.
+    d.db.fundingIntent.updateMany({
+      where: { repoId, issueNumber: p.issue.number, requestedBy, usedAt: null, expiresAt: { gt: now } },
+      data: { expiresAt: now, supersededAt: now },
+    }),
+    d.db.fundingIntent.create({
+      data: {
+        id, repoId, issueNumber: p.issue.number, requestedBy,
+        token: tok.address, amount: cmd.amount.toString(), durationDays: cmd.days, commentId,
+        expiresAt: new Date(now.getTime() + 24 * 3600 * 1000),
+      },
+    }),
+  ]);
   return 'intent-created';
 }
 
@@ -143,4 +156,70 @@ async function handleDispute(
   await d.db.auditLog.create({ data: { actor: `github:${uid}`, action: 'dispute.requested', target: `bounty:${bounty.id}`, data: {} } });
   await reply(`Dispute recorded. A human will review this within ${DISPUTE_REVIEW_HOURS} hours.`);
   return 'dispute-requested';
+}
+
+const STATUS_LABEL: Record<BountyStatus, string> = {
+  OPEN: 'open',
+  DISPUTED: 'disputed',
+  RELEASED: 'paid out',
+  REFUNDED: 'refunded to the maintainer',
+  RESOLVED: 'resolved by an arbiter',
+};
+const PAYOUT_LABEL: Record<PayoutStatus, string> = {
+  PENDING_WALLET: 'waiting for the winner to link a wallet',
+  QUEUED: 'queued',
+  SUBMITTED: 'submitted, waiting for confirmation',
+  CONFIRMED: 'paid',
+  FAILED: 'failed, retrying',
+  AWAITING_MAINTAINER: 'waiting for the maintainer to sign',
+};
+export const STATUS_COOLDOWN_MS = 5 * 60_000;
+const STATUS_ACTION = 'command.status';
+const utc = (t: Date) => `${t.toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+
+/**
+ * `/bounty status` (#93): anyone may ask, on an issue. One reply per issue per cooldown, tracked in
+ * the audit log so it holds across workers and restarts; requests inside the cooldown get no reply,
+ * since a reply would be the very noise the limit prevents.
+ */
+async function handleStatus(d: CommandDeps, p: IssueCommentPayload, reply: (b: string) => Promise<bigint>): Promise<string> {
+  if (p.issue.pull_request) return await reply('`/bounty status` works on the bountied issue, not on a pull request.'), 'rejected:pr';
+  const now = (d.now ?? (() => new Date()))();
+  const repoId = BigInt(p.repository.id);
+  const target = `issue:${repoId}#${p.issue.number}`;
+  const recent = await d.db.auditLog.findFirst({
+    where: { action: STATUS_ACTION, target, createdAt: { gt: new Date(now.getTime() - (d.statusCooldownMs ?? STATUS_COOLDOWN_MS)) } },
+  });
+  if (recent) return 'rate_limited:status';
+  await d.db.auditLog.create({ data: { actor: `github:${p.comment.user.id}`, action: STATUS_ACTION, target, data: {}, createdAt: now } });
+
+  const bounty = await d.db.bounty.findFirst({
+    where: { repoId, issueNumber: p.issue.number },
+    orderBy: { createdAt: 'desc' },
+    include: { prs: { include: { pr: true } }, payouts: { orderBy: { createdAt: 'desc' }, take: 1 } },
+  });
+  if (!bounty) {
+    const pending = await d.db.fundingIntent.findFirst({
+      where: { repoId, issueNumber: p.issue.number, usedAt: null, expiresAt: { gt: now } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const note = pending ? ` A funding link was requested and is valid until ${utc(pending.expiresAt)}.` : '';
+    return await reply(`There is no bounty on this issue.${note}`), 'status:none';
+  }
+
+  const symbol = (Object.entries(d.tokens).find(([, t]) => t.address === bounty.token)?.[0]) ?? `${bounty.token.slice(0, 4)}…`;
+  const prs = [...bounty.prs]
+    .sort((a, b) => a.pr.number - b.pr.number)
+    .map((l) => `#${l.pr.number} by @${l.pr.authorLogin} (${l.pr.state.toLowerCase()})`);
+  const payout = bounty.payouts[0];
+  const lines = [
+    `**Bounty: ${fromBaseUnits(BigInt(bounty.amount.toString()), 7, 2)} ${symbol}**, ${STATUS_LABEL[bounty.status]}.`,
+    '',
+    `- Deadline: ${utc(bounty.deadline)}`,
+    `- Linked pull requests: ${prs.length ? prs.join(', ') : 'none yet'}`,
+    `- Payout: ${payout ? `${PAYOUT_LABEL[payout.status]} (PR #${payout.prNumber})` : 'none yet'}`,
+    '',
+    `[View the bounty](${d.webUrl}/b/${bounty.id})`,
+  ];
+  return await reply(lines.join('\n')), 'status';
 }

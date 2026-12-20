@@ -11,6 +11,7 @@ export interface FundingChain {
   buildFundTx(p: { maintainer: string; repoId: bigint; issue: bigint; token: string; amount: bigint; deadline: bigint; relayerAllowed: boolean }): Promise<string>;
   buildReleaseTx(maintainer: string, bountyId: bigint, winner: string): Promise<string>;
   buildRefundTx(maintainer: string, bountyId: bigint): Promise<string>;
+  buildClaimTx?(winner: string, bountyId: bigint): Promise<string>;
   submitSigned(xdr: string, expectedSource?: string): Promise<string>;
   getBounty(id: bigint): Promise<{ status: string }>;
 }
@@ -132,6 +133,23 @@ export function registerFunding(app: FastifyInstance, d: FundingDeps, authed: (m
       const chain = await d.chain.getBounty(b.id);
       if (chain.status !== 'Open') return err(reply, 409, 'not_open', `bounty is ${chain.status}`);
       return { xdr: await d.chain.buildRefundTx(b.maintainer, b.id) }; // the contract enforces deadline + grace
+    } catch (e) { return chainError(reply, e); }
+  });
+
+  app.post('/bounties/:id/claim/build', { ...authed(true), ...limit }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!/^\d{1,18}$/.test(id)) return err(reply, 404, 'not_found', 'bounty not found');
+    const b = await d.db.bounty.findUnique({ where: { id: BigInt(id) } });
+    if (!b) return err(reply, 404, 'not_found', 'bounty not found');
+    const u = (req as Authed).user!;
+    if (!u.wallet || !b.winnerAddress || u.wallet !== b.winnerAddress) {
+      return err(reply, 403, 'not_winner', 'only the winning contributor wallet can claim this payout');
+    }
+    if (!d.chain.buildClaimTx) {
+      return err(reply, 501, 'not_supported', 'claim transaction builder is not configured');
+    }
+    try {
+      return { xdr: await d.chain.buildClaimTx(u.wallet, b.id), winner: u.wallet };
     } catch (e) { return chainError(reply, e); }
   });
 }

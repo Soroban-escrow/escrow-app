@@ -24,19 +24,21 @@ model User {
 model Session {
   id        String   @id
   userId    String
-  user      User     @relation(fields: [userId], references: [id])
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
   // #320: coarse login context shown on the sessions screen.
   ipPrefix  String   @default("")
   userAgent String   @default("")
+  // #321: refreshed at most every SESSION_SEEN_INTERVAL while the session is used.
+  lastSeenAt DateTime @default(now())
   @@index([userId])
 }
 
 model WalletChallenge {
   id        String    @id @default(cuid())
   userId    String
-  user      User      @relation(fields: [userId], references: [id])
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   address   String
   message   String
   nonce     String    @unique
@@ -78,9 +80,15 @@ model FundingIntent {
   commentId    BigInt
   expiresAt    DateTime
   usedAt       DateTime?
+  /// When a newer /bounty from the same requester on the same issue replaced this link (#92).
+  supersededAt DateTime?
+  /// Final text the funding comment was edited to: funded | expired | superseded | gone | untracked (#91).
+  /// Null while the comment still shows the live link.
+  commentState String?
   createdAt    DateTime  @default(now())
   submissions  FundingSubmission[]
   @@index([repoId, issueNumber])
+  @@index([commentState])
 }
 
 /// Binds a submitted funding transaction to the intent that authorised it. The indexer uses the
@@ -110,6 +118,10 @@ model Bounty {
   issueNumber        Int
   issueTitle         String
   issueUrl           String
+  /// #95: closed or deleted without a merged linked PR (funds stay in escrow); cleared on reopen.
+  issueClosedAt      DateTime?
+  /// #95: the issue was transferred to this URL; issueUrl keeps the original.
+  issueMovedTo       String?
   criteria           String[]
   maintainer         String
   maintainerGithubId BigInt?
@@ -124,10 +136,13 @@ model Bounty {
   fundTx             String
   closeTx            String?
   cardCommentId      BigInt?
+  /// #96: set while one worker posts the card; cleared once cardCommentId is stored.
+  cardPostingAt      DateTime?
   lastEventId        String?
   createdAt          DateTime
   updatedAt          DateTime     @updatedAt
   prs                PullRequestBounty[]
+  reviews            AiReview[]
   payouts            Payout[]
   recipients         BountyRecipient[]
   disputes           Dispute[]
@@ -151,6 +166,8 @@ model PullRequest {
   headSha        String
   state          PullRequestState
   mergedAt       DateTime?
+  /// #97: when the PR was opened (ranking tie-break). Null for rows stored before #97.
+  createdAt      DateTime?
   diffHash       String?
   reviews        AiReview[]
   bounties       PullRequestBounty[]
@@ -170,8 +187,11 @@ model AiReview {
   id           String      @id @default(cuid())
   prId         BigInt
   pr           PullRequest @relation(fields: [prId], references: [id])
+  bountyId     BigInt?
+  bounty       Bounty?      @relation(fields: [bountyId], references: [id])
   headSha      String
   model        String
+  promptVersion String      @default("2026-11-02")
   verdict      String
   score        Int
   result       Json
@@ -181,9 +201,12 @@ model AiReview {
   // #324: what part of the diff the model actually saw.
   diffTruncated Boolean   @default(false)
   diffExcluded   String[]  @default([])
+  /// #97: CI conclusion the review saw (success, failure, pending, none); used for ranking.
+  ciConclusion String?
   commentId    BigInt?
   createdAt    DateTime    @default(now())
-  @@unique([prId, headSha])
+  @@unique([prId, headSha, bountyId])
+  @@index([bountyId])
   @@index([createdAt])
 }
 

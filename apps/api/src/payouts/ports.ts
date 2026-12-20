@@ -4,6 +4,8 @@ export interface ChainBounty {
   maintainer: string;
   /** set once released or resolved; lets a retry recognise a payment that already landed */
   winner?: string | null;
+  /** token contract the bounty is paid in; lets the relayer check the winner can hold it (#315) */
+  token?: string;
 }
 
 export interface ChainPort {

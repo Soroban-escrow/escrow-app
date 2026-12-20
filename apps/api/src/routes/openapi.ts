@@ -1,6 +1,6 @@
 import { z, type ZodType } from 'zod';
-import { arbiterAddressSchema, disputeRejectSchema, disputeResolveSchema, payoutQuerySchema } from './admin.js';
-import { listQuerySchema, verifyBodySchema, walletBodySchema } from './api.js';
+import { arbiterAddressSchema, disputeRejectSchema, disputeResolveSchema, failedWebhooksQuerySchema, payoutQuerySchema } from './admin.js';
+import { listQuerySchema, logoutAllBodySchema, verifyBodySchema, walletBodySchema } from './api.js';
 import { intentBuildSchema, txSubmitSchema } from './funding.js';
 
 type Auth = 'public' | 'session' | 'session+csrf' | 'admin-read' | 'admin-write' | 'github-hmac';
@@ -25,7 +25,7 @@ export const documentedRoutes: DocumentedRoute[] = [
   { method: 'GET', path: '/auth/callback', summary: 'Finish GitHub sign-in', auth: 'public' },
   { method: 'GET', path: '/auth/me', summary: 'Current user and CSRF token', auth: 'session' },
   { method: 'POST', path: '/auth/logout', summary: 'End this session', auth: 'session+csrf' },
-  { method: 'POST', path: '/auth/logout-all', summary: 'End all sessions for the current user', auth: 'session+csrf' },
+  { method: 'POST', path: '/auth/logout-all', summary: 'End all sessions for the current user, or all others with keepCurrent', auth: 'session+csrf', body: logoutAllBodySchema },
   { method: 'POST', path: '/wallet/challenge', summary: 'Create a wallet linking challenge', auth: 'session+csrf', body: walletBodySchema },
   { method: 'POST', path: '/wallet/verify', summary: 'Verify a wallet signature', auth: 'session+csrf', body: verifyBodySchema },
   { method: 'DELETE', path: '/wallet', summary: 'Unlink the wallet', auth: 'session+csrf' },
@@ -47,6 +47,8 @@ export const documentedRoutes: DocumentedRoute[] = [
   { method: 'POST', path: '/admin/disputes/:id/reject', summary: 'Reject a dispute request', auth: 'admin-write', body: disputeRejectSchema },
   { method: 'GET', path: '/admin/payouts', summary: 'Payouts in a given state', auth: 'admin-read', query: payoutQuerySchema },
   { method: 'POST', path: '/admin/payouts/:id/retry', summary: 'Retry a failed payout', auth: 'admin-write' },
+  { method: 'GET', path: '/admin/webhooks/failed', summary: 'Webhook jobs that exhausted their retries', auth: 'admin-read', query: failedWebhooksQuerySchema },
+  { method: 'POST', path: '/admin/webhooks/failed/:id/retry', summary: 'Re-enqueue a failed webhook job by delivery id', auth: 'admin-write' },
   { method: 'GET', path: '/admin/status', summary: 'Indexer and payout status', auth: 'admin-read' },
 ];
 

@@ -1,7 +1,7 @@
 import { DisputeStatus } from '@prisma/client';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db.js';
-import { alertSender, collectAlerts, redisCooldown } from '../src/ops/alerts.js';
+import { ALERT_WEBHOOK_FORMATS, alertPayload, alertSender, collectAlerts, memoryCooldown, redisCooldown } from '../src/ops/alerts.js';
 import { loadConfig } from '../src/config.js';
 
 const db = createDb(process.env.TEST_DATABASE_URL ?? 'postgresql://skillescrow:skillescrow@localhost:5432/skillescrow_test');
@@ -98,5 +98,56 @@ describe('GitHub App config', () => {
     expect(() => loadConfig({ ...base, GITHUB_APP_ID: '123' })).toThrow(/all five/);
     expect(() => loadConfig({ ...base, ...app, GITHUB_APP_ID: 'abc' })).toThrow();
     expect(() => loadConfig({ ...base, ...app, GITHUB_APP_PRIVATE_KEY: 'not a key' })).toThrow();
+  });
+});
+
+describe('alert webhook formats (#90)', () => {
+  const capture = () => {
+    const bodies: unknown[] = [];
+    const f = (async (_u: string, init: { body: string }) => (bodies.push(JSON.parse(init.body)), new Response())) as unknown as typeof fetch;
+    return { bodies, f };
+  };
+
+  it('posts { text } for slack', async () => {
+    const { bodies, f } = capture();
+    await alertSender('https://hooks.slack.test/x', () => {}, 1000, f, memoryCooldown(), 'slack')(['disk full'], 1);
+    expect(bodies).toEqual([{ text: 'SkillEscrow: disk full' }]);
+  });
+
+  it('posts { content } for discord, with mentions disabled', async () => {
+    const { bodies, f } = capture();
+    await alertSender('https://discord.test/api/webhooks/1/x', () => {}, 1000, f, memoryCooldown(), 'discord')(['@everyone payout failed'], 1);
+    expect(bodies).toEqual([{ content: 'SkillEscrow: @everyone payout failed', username: 'SkillEscrow', allowed_mentions: { parse: [] } }]);
+    expect(bodies[0]).not.toHaveProperty('text');
+  });
+
+  it('truncates discord content to the 2000 character limit', () => {
+    const p = alertPayload('discord', 'x'.repeat(5000)) as { content: string };
+    expect(p.content).toHaveLength(2000);
+    expect(p.content.endsWith('…')).toBe(true);
+  });
+
+  it('generic keeps the original text field and adds the raw message', async () => {
+    const { bodies, f } = capture();
+    await alertSender('https://hook.test', () => {}, 1000, f, memoryCooldown(), 'generic')(['disk full'], 1);
+    expect(bodies).toEqual([{ text: 'SkillEscrow: disk full', message: 'disk full', source: 'skillescrow' }]);
+  });
+
+  it('defaults to generic when no format is given', async () => {
+    const { bodies, f } = capture();
+    await alertSender('https://hook.test', () => {}, 1000, f)(['disk full'], 1);
+    expect(bodies[0]).toMatchObject({ text: 'SkillEscrow: disk full' });
+  });
+
+  it('every format has a payload', () => {
+    for (const format of ALERT_WEBHOOK_FORMATS) expect(Object.keys(alertPayload(format, 'm')).length).toBeGreaterThan(0);
+  });
+
+  it('ALERT_WEBHOOK_FORMAT is validated and defaults to generic', () => {
+    const base = { DATABASE_URL: 'x', BOUNTY_CONTRACT_ID: 'CCEKBPYCWKNTXIQLXJHVAF7RYGUZZ6MITA7VVJBOK5BHXUO44ELZ4F4V', SESSION_SECRET: 's'.repeat(32), CSRF_SECRET: 'c'.repeat(32), GITHUB_WEBHOOK_SECRET: 'hooksecret' };
+    expect(loadConfig(base).ALERT_WEBHOOK_FORMAT).toBe('generic');
+    expect(loadConfig({ ...base, ALERT_WEBHOOK_FORMAT: 'discord' }).ALERT_WEBHOOK_FORMAT).toBe('discord');
+    expect(loadConfig({ ...base, ALERT_WEBHOOK_FORMAT: 'slack' }).ALERT_WEBHOOK_FORMAT).toBe('slack');
+    expect(() => loadConfig({ ...base, ALERT_WEBHOOK_FORMAT: 'teams' })).toThrow();
   });
 });

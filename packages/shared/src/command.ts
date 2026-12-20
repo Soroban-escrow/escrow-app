@@ -5,6 +5,7 @@ export type Command =
   | { kind: 'fund'; amount: bigint; token: 'USDC' | 'XLM'; days: number }
   | { kind: 'dispute'; reason: string }
   | { kind: 'review' }
+  | { kind: 'status' }
   | { kind: 'help' }
   | { kind: 'error'; message: string };
 
@@ -65,6 +66,9 @@ export function parseCommand(body: string): Command | null {
   const head = (rest[0] ?? '').toLowerCase();
   if (head === 'help' || rest.length === 0) return { kind: 'help' };
   if (head === 'review') return { kind: 'review' };
+  if (head === 'status') {
+    return rest.length === 1 ? { kind: 'status' } : { kind: 'error', message: '`/bounty status` takes no arguments.' };
+  }
   if (head === 'dispute') {
     const reason = rest.slice(1).join(' ').trim();
     return reason ? { kind: 'dispute', reason } : { kind: 'error', message: 'Please give a reason: /bounty dispute <reason>' };

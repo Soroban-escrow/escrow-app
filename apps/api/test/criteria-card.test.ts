@@ -93,3 +93,16 @@ describe('card', () => {
   });
   it('label', () => expect(labelFor(500000000n, 'USDC')).toBe('bounty: 50 USDC'));
 });
+
+describe('card: issue closed without a merged PR (#95)', () => {
+  const card = { id: 1n, status: 'OPEN' as const, amount: 500000000n, symbol: 'USDC', deadline: new Date('2030-03-01T00:00:00Z'), relayerAllowed: true, criteria: [], issueNumber: 7, webUrl: 'https://app.test' };
+  it.each(['OPEN', 'DISPUTED'] as const)('shows the escrow note instead of how to claim while %s', (status) => {
+    const t = renderCard({ ...card, status, issueClosed: true });
+    expect(t).toContain('**Issue closed** without a merged pull request. The funds stay in escrow until the refund window opens on 2030-03-01');
+    expect(t).not.toContain('How to claim');
+  });
+  it('omits the note once the bounty is settled', () => {
+    expect(renderCard({ ...card, status: 'REFUNDED', issueClosed: true })).not.toContain('Issue closed');
+    expect(renderCard(card)).toContain('How to claim');
+  });
+});

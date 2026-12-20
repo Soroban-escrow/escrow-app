@@ -7,12 +7,12 @@
 
 ## Running the processes
 - API: `pnpm --filter @skillescrow/api dev` (needs Postgres, Redis). Worker: `pnpm --filter @skillescrow/api worker` (indexer, webhook consumer, relayer when `RELAYER_SECRET` is set, alerts, reminders).
-- Alerts go to `ALERT_WEBHOOK_URL` (once per message per hour).
+- Alerts go to `ALERT_WEBHOOK_URL` (once per message per hour). Set `ALERT_WEBHOOK_FORMAT` to match the receiver: `slack` posts `{ text }`, `discord` posts `{ content }` with mentions disabled, and `generic` (the default) posts `{ text, message, source }`. Discord ignores a `{ text }` body, so a Discord webhook needs `discord`.
 - Health probes (API):
   - `GET /livez` is **liveness**. It checks the process only (always 200 while the server is up) and is not rate limited. Use it for restart decisions; an RPC blip or a lagging indexer must never restart a healthy API.
   - `GET /readyz` is **readiness**. It runs the dependency checks and returns 503 when the DB, RPC or Redis is down or the indexer is over 60 ledgers behind. Use it for traffic routing and alerting, never for restarts.
   - `GET /health` is kept as an alias of `/readyz` for existing monitors.
-  - `render.yaml` defines only the worker, which serves no HTTP, so it has no health check path. If the API is ever run as a Render web service, set `healthCheckPath: /livez`.
+  - `render.yaml` defines only the worker, which serves no HTTP, so it has no health check path. The `Dockerfile` defines a `HEALTHCHECK` against `http://127.0.0.1:3001/livez`; when running the worker command from the same image, disable it (`--no-healthcheck` / `healthcheck.disable: true` in compose) or replace it with a worker-specific check. If the API is ever run as a Render web service, set `healthCheckPath: /livez`.
 - Retry a failed payout from the admin page only when no tx hash is stored; otherwise verify the hash on chain first.
 - Web: `API_INTERNAL_URL` is baked in at `next build`; rebuild when it changes.
 
@@ -35,6 +35,7 @@ Metrics exposed:
 - `skillescrow_webhook_jobs_total{result=...}` (counter): worker attempts classified as success, ignored, or error.
 - `skillescrow_ai_reviews_total{outcome=...}` (counter): review worker outcomes (`reviewed`, `cached`, `draft`, `closed`, `rate_limited`, `no_bounty`, `no_pr`, or `error`).
 - `skillescrow_ai_review_verdicts{verdict=...}` (gauge): persisted review verdict distribution.
+- `skillescrow_relayer_xlm_balance` (gauge, #314): XLM balance of the relayer account, as last read by the worker's alert pass (once a minute). The worker stores it in the same Redis hash (field `gauge:relayer_xlm_balance`); the sample is absent until a balance has been read, and keeps its last value if the worker stops or Horizon cannot be reached, so alert on its trend together with worker health. `RELAYER_MIN_XLM_ALERT` still raises the built-in alert; use this gauge to graph consumption or set your own thresholds, for example `skillescrow_relayer_xlm_balance < 100` or `predict_linear(skillescrow_relayer_xlm_balance[6h], 24 * 3600) < 50`.
 
 The API reads counters written by the worker to a Redis hash (`skillescrow:metrics:jobs:v1`). Counters start at zero when this feature is deployed; a Redis flush/restore without persistence resets them, and Prometheus treats that as a counter reset. Retries count as **attempts**, not distinct deliveries. DB gauges persist across restarts. Scrapes fail with HTTP 503 when DB, Redis, or the Stellar RPC cannot be queried, rather than returning a misleading partial snapshot. Metrics labels use fixed enums only: no wallets, PR numbers, tx hashes, or other high-cardinality values are exported.
 
@@ -48,6 +49,16 @@ The API reads counters written by the worker to a Redis hash (`skillescrow:metri
 3. **Confirm recovery:**
    - Query `SELECT count(*) FROM "WebhookDelivery" WHERE "processedAt" IS NULL OR error IS NOT NULL;` to verify no backlog remains.
    - Confirm `GET /health` returns HTTP `200` and newly added installations/repos appear in the `Installation` and `Repo` tables.
+
+## Failed webhook jobs (dead-letter list, #317)
+A delivery that GitHub sent successfully (HTTP 202) but whose worker job failed is **not** shown as failed in GitHub's Recent Deliveries, and GitHub redelivery does nothing for it: `WebhookDelivery` already holds its id, so the API answers it as a duplicate. Replay it from the queue instead.
+
+- **What it is:** each job gets 5 attempts with exponential backoff (2 s base). A job lands in BullMQ's failed set only after all 5 fail. The newest 5000 are kept (`removeOnFail`), and `skillescrow_queue_jobs{queue="webhooks",state="failed"}` counts them.
+- **List them:** `GET /admin/webhooks/failed?limit=100` (admin session; `limit` 1–500, default 100, newest first). Each entry has `deliveryId` (GitHub's `X-GitHub-Delivery`, also the job id), `event`, `error` (the last failure), `attemptsMade` and `failedAt`.
+- **Replay one:** fix the cause first (GitHub App credentials, a DB migration, a code bug), then `POST /admin/webhooks/failed/<deliveryId>/retry` with the admin session and `x-csrf-token`. The job goes back to waiting under the same id with a fresh 5-attempt budget, so it cannot be queued twice. Every retry is written to `AuditLog` as `webhook.retry`. Responses: `404` unknown id (it may have aged out of the 5000), `409` the job is not in the failed list (it is already waiting, running or done), `503` no queue configured.
+- A replay is the same as one more automatic attempt: the worker already re-runs a job up to 5 times, so a job that partly ran before failing gets no treatment it would not have had anyway.
+
+The webhook route also rejects a request without an `X-Hub-Signature-256: sha256=…` header before reading its body (#318), and returns `413` for bodies above 25 MB, GitHub's own payload cap. GitHub's `ping` event (sent on install and from **Redeliver**) is answered `200 {"pong":true}` without being stored or queued (#319), so it never appears in the job metrics.
 
 ## Rotating the relayer key
 1. **Drain in-flight `SUBMITTED` payouts first:**
@@ -75,8 +86,14 @@ The API reads counters written by the worker to a Redis hash (`skillescrow:metri
 - **First actions:** Inspect `lastError` and `txHash` in `/admin` or the `Payout` table. Confirm on-chain whether `txHash` already landed; only retry if absent on-chain.
 - **When to escalate:** If multiple payouts fail with contract errors (`InvalidStatus`, authorization errors) or repeated RPC errors.
 
+### <a id="alert-payout-gave-up"></a>`Payout for bounty <id> stopped retrying: gave up after <N> attempts: <last error>`
+- **What it means:** The relayer failed this payout `PAYOUT_MAX_ATTEMPTS` times (default 12) with errors that looked transient, so it marked the payout `FAILED` with the last error instead of retrying every five minutes forever (#313). It also counts towards the `payout(s) FAILED` alert.
+- **Likely causes:** A long RPC or Horizon outage, a relayer sequence or fee problem, or an error that is permanent but not recognised as a contract rejection.
+- **First actions:** Read the last error. If the payout has a `txHash`, confirm on chain whether it landed (`/admin` will not retry it). Otherwise, once the cause is fixed, retry it from `/admin`, which re-queues it with its attempt count reset.
+- **When to escalate:** Several payouts giving up with the same error, or any error that suggests the relayer key or contract configuration is wrong.
+
 ### <a id="alert-indexer-lag"></a>`Indexer is <N> ledgers behind`
-- **What it means:** `latestLedger - IndexerCursor.ledger > 60` (~5 minutes behind chain tip).
+- **What it means:** `latestLedger - IndexerCursor.ledger` stayed above `INDEXER_LAG_ALERT_LEDGERS` for `INDEXER_LAG_ALERT_MINUTES`. The defaults are 60 ledgers for 5 minutes.
 - **Likely causes:** Worker process stopped/crashed, Stellar RPC rate limiting or downtime, or cursor fell outside RPC retention.
 - **First actions:** Check worker logs and RPC health (`GET /health`). Restart the worker if stopped; if the cursor is outside retention, the indexer replays from the last stored ledger and alerts with the skipped ledger gap (see below).
 - **When to escalate:** If lag continues growing despite a healthy worker and reachable RPC.

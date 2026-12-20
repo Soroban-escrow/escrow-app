@@ -2,7 +2,7 @@
 import { useEffect, useRef } from 'react';
 
 interface ConfirmDialogProps {
-  action: 'release' | 'refund';
+  action: 'release' | 'refund' | 'resolve' | 'reject';
   amount: string;
   recipient?: string | null;
   busy: boolean;
@@ -19,7 +19,7 @@ export function ConfirmDialog({ action, amount, recipient, busy, onConfirm, onCa
   const handlers = useRef({ onConfirm, onCancel });
   handlers.current = { onConfirm, onCancel };
 
-  const label = action === 'release' ? 'Release' : 'Refund';
+  const label = action === 'release' ? 'Release' : action === 'refund' ? 'Refund' : action === 'resolve' ? 'Resolve' : 'Reject';
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -56,7 +56,7 @@ export function ConfirmDialog({ action, amount, recipient, busy, onConfirm, onCa
         <h2 id="confirm-title">Confirm {label.toLowerCase()}</h2>
         <p id="confirm-desc">
           You are about to <strong>{label.toLowerCase()}</strong> <strong>{amount}</strong>
-          {action === 'release' ? <> to <strong>{recipient ?? 'the winning PR author'}</strong></> : null}.
+          {(action === 'release' || action === 'resolve') ? <> to <strong>{recipient ?? 'the winning PR author'}</strong></> : null}.
         </p>
         <p className="error" role="alert">This action is irreversible. Once submitted, the funds cannot be recovered.</p>
         <div className="row">

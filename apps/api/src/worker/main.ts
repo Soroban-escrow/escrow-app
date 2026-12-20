@@ -1,12 +1,12 @@
 import pino from 'pino';
 import { Redis } from 'ioredis';
-import { loadConfig, loadDotEnv } from '../config.js';
-import { createChain } from '../chain/client.js';
+import { loadCommandLimits, loadConfig, loadDotEnv } from '../config.js';
+import { createChain, trustlineCheck } from '../chain/client.js';
 import { createDb } from '../db.js';
 import { run as runIndexer, type AppliedBounty } from '../indexer/indexer.js';
 import { notifyWebRevalidate, revalidateTargetFromEnv, revalidationTagsFor } from '../indexer/revalidate.js';
-import { alertSender, collectAlerts, ALERT_COOLDOWN_MS, redisCooldown } from '../ops/alerts.js';
-import { recordJobMetric } from '../ops/metrics.js';
+import { alertSender, collectAlerts, ALERT_COOLDOWN_MS, indexerLagMonitor, redisCooldown } from '../ops/alerts.js';
+import { recordJobMetric, recordRelayerBalance } from '../ops/metrics.js';
 import { sendRefundReminders } from '../ops/reminders.js';
 import { sendSignatureReminders } from '../ops/signatureReminders.js';
 import { runRelayer } from '../payouts/loop.js';
@@ -16,6 +16,7 @@ import { runPrReview } from '../ai/pipeline.js';
 import { createGithubClient, asPort } from '../github/client.js';
 import type { GithubPort } from '../github/commands.js';
 import { announcePayout, githubIssueCommenter, githubNotifier, handleApplied, refreshBountyCard, retryPendingRejectComments } from '../github/sync.js';
+import { syncFundingIntentComments } from '../github/intent-comments.js';
 import { dispatchWebhook } from './dispatch.js';
 import { reviewProducer, reviewWorker } from './review-queue.js';
 import { webhookWorker } from './queue.js';
@@ -35,13 +36,19 @@ const deliveryLog = (deliveryId?: string) => {
 // queue retries them, rather than silently doing nothing.
 const notConfigured = () => { throw new Error('GitHub App is not configured (see docs/GITHUB_APP.md)'); };
 const ghClient = cfg.GITHUB_APP_ID && cfg.GITHUB_APP_PRIVATE_KEY
-  ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY })
+  ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY, apiUrl: cfg.GITHUB_API_URL })
   : null;
 const gh: GithubPort = ghClient ? asPort(ghClient) : { getPermission: async () => notConfigured(), postComment: async () => notConfigured() };
 
 const usdc = cfg.TOKEN_USDC_CONTRACT_ID;
 const xlm = cfg.TOKEN_XLM_CONTRACT_ID;
-const limits = { min: 10_000_000n, max: 5_000_000_000n };
+// #316: amount limits and duration bounds come from the deployed contract, read once at startup.
+// A worker that cannot read them stops here rather than quoting limits the contract would reject.
+const commandLimits = await loadCommandLimits(chain, { USDC: usdc, XLM: xlm });
+log('command limits loaded from contract', {
+  minDays: commandLimits.minDays, maxDays: commandLimits.maxDays,
+  tokens: Object.fromEntries(Object.entries(commandLimits.tokens).map(([k, t]) => [k, { min: String(t.min), max: String(t.max) }])),
+});
 const symbolFor = (t: string) => (t === usdc ? 'USDC' : t === xlm ? 'XLM' : `${t.slice(0, 4)}…`);
 // Shared GitHub sync deps: used both by chain events and by webhook-driven card refreshes.
 const sync = ghClient ? { db, gh: ghClient, webUrl: cfg.WEB_PUBLIC_URL, symbolFor, log } : null;
@@ -54,11 +61,15 @@ const notifier = ghClient ? githubNotifier({ db, gh: ghClient }) : { notify: asy
 
 const deps = {
   db,
-  commands: { db, gh, webUrl: cfg.WEB_PUBLIC_URL, ...(reviews ? { requestReview: (id: bigint) => reviews.schedule(id, 0, true) } : {}), minDays: 1, maxDays: 90, tokens: { USDC: { address: usdc, ...limits }, XLM: { address: xlm, ...limits } } },
+  commands: { db, gh, webUrl: cfg.WEB_PUBLIC_URL, ...(reviews ? { requestReview: (id: bigint) => reviews.schedule(id, 0, true) } : {}), ...commandLimits },
   pulls: {
     db, webUrl: cfg.WEB_PUBLIC_URL, ...(reviews ? { reviewTrigger: (id: bigint) => void reviews.schedule(id).catch((e) => log('review schedule failed', e instanceof Error ? e.message : String(e))) } : {}),
-    chain: { getBounty: async (id: bigint) => { const b = await chain.getBounty(id); return { status: b.status.tag, relayerAllowed: b.relayer_allowed, maintainer: b.maintainer, winner: b.winner ?? null }; } },
+    chain: { getBounty: async (id: bigint) => { const b = await chain.getBounty(id); return { status: b.status.tag, relayerAllowed: b.relayer_allowed, maintainer: b.maintainer, winner: b.winner ?? null, token: b.token }; } },
     notifier,
+    // #313: give up on a payout after this many failed attempts; the alert pass reports it
+    maxAttempts: cfg.PAYOUT_MAX_ATTEMPTS,
+    // #315: a winner without a USDC trustline goes back to PENDING_WALLET instead of burning relayer fees
+    walletCanReceive: trustlineCheck({ horizonUrl: cfg.STELLAR_HORIZON_URL, usdcToken: usdc, ...(cfg.USDC_ISSUER ? { usdcIssuer: cfg.USDC_ISSUER } : {}) }),
   },
   notifier,
   refreshCard: async (bountyId: bigint) => {
@@ -80,7 +91,7 @@ const reviewConsumer = reviewsOn
       try {
         const outcome = await runPrReview({
           db, gh: ghClient!, model: anthropicModel(cfg.ANTHROPIC_API_KEY!, cfg.AI_MODEL), modelName: cfg.AI_MODEL,
-          maxPerPrPerDay: cfg.AI_MAX_REVIEWS_PER_PR_PER_DAY, maxPerRepoPerDay: cfg.AI_MAX_REVIEWS_PER_REPO_PER_DAY, log,
+          maxPerPrPerDay: cfg.AI_MAX_REVIEWS_PER_PR_PER_DAY, maxPerRepoPerDay: cfg.AI_MAX_REVIEWS_PER_REPO_PER_DAY, maxTokensPerDay: cfg.AI_MAX_TOKENS_PER_DAY, log,
         }, prId, { force });
         await countJob('review', outcome);
         log('review', { pr: String(prId), outcome });
@@ -108,13 +119,22 @@ const reminderTimer = setInterval(() => {
     .catch((e) => log('reject comment retry skipped', e instanceof Error ? e.message : String(e)));
 }, 3600e3);
 
+// #91: funding-link comments are rewritten once their link is used, expires or is replaced (#92).
+// Runs every minute and right after a funded event, so a dead link does not stay clickable for long.
+const syncIntentComments = () => {
+  if (!ghClient) return;
+  syncFundingIntentComments({ db, gh: ghClient, webUrl: cfg.WEB_PUBLIC_URL, symbolFor, log })
+    .catch((e) => log('funding comment sync skipped', e instanceof Error ? e.message : String(e)));
+};
+const intentCommentTimer = setInterval(syncIntentComments, 60_000);
+
 // Cooldowns live in Redis (with a TTL), so a deploy or crash does not re-send every active alert.
 const cooldownRedis = new Redis(cfg.REDIS_URL, { maxRetriesPerRequest: null });
-const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis));
+const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis), cfg.ALERT_WEBHOOK_FORMAT);
 const alertTimer = setInterval(async () => {
   try {
     const [balance, latest] = await Promise.all([relayer?.balanceXlm().catch(() => undefined), chain.server.getLatestLedger().then((l) => l.sequence).catch(() => undefined)]);
-    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
+    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, recordRelayerBalance: (xlm) => recordRelayerBalance(metricsRedis, xlm), submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, indexerLagAlertLedgers: cfg.INDEXER_LAG_ALERT_LEDGERS, lagMonitor, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
   } catch (e) { log('alert check failed', e instanceof Error ? e.message : String(e)); }
 }, 60_000);
 const webhookDeps = (jobLog: (msg: string, extra?: unknown) => void) => ({
@@ -145,9 +165,10 @@ w.worker.on('failed', (j, e) => deliveryLog(j?.data.deliveryId ?? j?.data.id)('w
 const githubOnApplied = sync ? handleApplied(sync, cfg.EXPLORER_TX_URL_TEMPLATE, log) : undefined;
 // After commit, purge the web app's cached pages for the bounty (no-op unless REVALIDATE_URL and REVALIDATE_SECRET are set).
 const revalidateTarget = revalidateTargetFromEnv(process.env);
-const onApplied: ((a: AppliedBounty) => void) | undefined = githubOnApplied || revalidateTarget
+const onApplied: ((a: AppliedBounty) => void) | undefined = githubOnApplied || revalidateTarget || ghClient
   ? (a) => {
       githubOnApplied?.(a);
+      if (a.kinds.includes('funded')) syncIntentComments();
       if (revalidateTarget) void notifyWebRevalidate(revalidateTarget, revalidationTagsFor(a.bountyId), { log });
     }
   : undefined;
@@ -162,6 +183,7 @@ for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => {
   ac.abort();
   clearInterval(alertTimer);
   clearInterval(reminderTimer);
+  clearInterval(intentCommentTimer);
   const loopTimeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), SHUTDOWN_LOOP_TIMEOUT_MS).unref());
   void Promise.race([loopsDone, loopTimeout]).then((outcome) => {
     if (outcome === 'timeout') log('shutdown: loops did not stop in time, exiting anyway', { timeoutMs: SHUTDOWN_LOOP_TIMEOUT_MS });

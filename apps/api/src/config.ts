@@ -67,19 +67,31 @@ const schema = z.object({
   GITHUB_APP_PRIVATE_KEY: z.string().includes('PRIVATE KEY').optional(),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
   GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  GITHUB_API_URL: z.string().url().default('https://api.github.com'),
   ADMIN_GITHUB_IDS: z.string().regex(/^\d+(,\d+)*$/).optional(),
   ANTHROPIC_API_KEY: z.string().min(10).optional(),
   AI_MODEL: z.string().default('claude-sonnet-5-5'),
   AI_MAX_REVIEWS_PER_PR_PER_DAY: z.coerce.number().int().min(1).default(5),
   AI_MAX_REVIEWS_PER_REPO_PER_DAY: z.coerce.number().int().min(1).default(50),
+  AI_MAX_TOKENS_PER_DAY: z.coerce.number().int().min(1).default(500_000),
   EXPLORER_TX_URL_TEMPLATE: z.string().default('https://stellar.expert/explorer/testnet/tx/{hash}'),
   RELAYER_SECRET: z.string().regex(/^S[A-Z2-7]{55}$/).optional(),
   RELAYER_MIN_XLM_ALERT: z.coerce.number().default(50),
+  INDEXER_LAG_ALERT_LEDGERS: z.coerce.number().int().nonnegative().default(60),
+  INDEXER_LAG_ALERT_MINUTES: z.coerce.number().positive().default(5),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
+  /** #90: payload shape for ALERT_WEBHOOK_URL. `generic` keeps the original `{ text }` body. */
+  ALERT_WEBHOOK_FORMAT: z.enum(['slack', 'discord', 'generic']).default('generic'),
   /** A payout left SUBMITTED longer than this raises an alert with its bounty and tx hash (#87). */
   ALERT_SUBMITTED_STALE_MINUTES: z.coerce.number().positive().default(10),
-  TOKEN_USDC_CONTRACT_ID: z.string().default(''),
-  TOKEN_XLM_CONTRACT_ID: z.string().default(''),
+  /** A payout that has failed this many times is marked FAILED instead of retrying again (#313). */
+  PAYOUT_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(12),
+  /** Horizon server used to check that a winner can hold the payout token before the relayer submits (#315). */
+  STELLAR_HORIZON_URL: z.string().url().default('https://horizon-testnet.stellar.org'),
+  /** Issuer of the classic USDC asset behind TOKEN_USDC_CONTRACT_ID. When set, a USDC trustline to another issuer does not count. */
+  USDC_ISSUER: z.string().regex(/^G[A-Z2-7]{55}$/).optional(),
+  TOKEN_USDC_CONTRACT_ID: z.string().default('CBBD47AB2EB00768F7AF4C65B1645E18B487E748711C4D22049A457516DD32D3'),
+  TOKEN_XLM_CONTRACT_ID: z.string().default('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'),
   // Behind Render/Vercel/any proxy, req.ip is the proxy unless told how many hops (or which CIDRs) to trust.
   // Off by default: trusting X-Forwarded-For without a proxy in front lets clients pick their own IP.
   TRUST_PROXY: z.string().default('').transform((raw, ctx) => {
@@ -94,6 +106,12 @@ const schema = z.object({
 }, { message: 'set all five GitHub App variables (APP_ID, APP_SLUG, APP_PRIVATE_KEY, CLIENT_ID, CLIENT_SECRET) or none', path: ['GITHUB_APP_ID'] }).refine((c) => !(c.STELLAR_NETWORK === 'mainnet' && c.RELAYER_SECRET), {
   message: 'RELAYER_SECRET must not be used on mainnet; use a KMS-backed signer',
   path: ['RELAYER_SECRET'],
+}).refine((c) => {
+  if (c.NODE_ENV !== 'production') return true;
+  return new URL(c.API_PUBLIC_URL).protocol === new URL(c.WEB_PUBLIC_URL).protocol;
+}, {
+  message: 'API_PUBLIC_URL and WEB_PUBLIC_URL must use the same scheme in production',
+  path: ['API_PUBLIC_URL'],
 });
 
 export type Config = z.infer<typeof schema>;
@@ -111,4 +129,48 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`Invalid environment:\n${lines.join('\n')}`);
   }
   return r.data;
+}
+
+const DAY_SECS = 86_400n;
+
+/** The contract reads the `/bounty` command handler needs (#316). */
+export interface ContractLimitsReader {
+  getConfig(): Promise<{ min_duration_secs: bigint; max_duration_secs: bigint }>;
+  getTokenLimits(token: string): Promise<{ min_amount: bigint; max_amount: bigint } | null>;
+}
+
+export interface CommandLimits {
+  minDays: number;
+  maxDays: number;
+  tokens: Record<'USDC' | 'XLM', { address: string; min: bigint; max: bigint }>;
+}
+
+/**
+ * Reads the per-token amount limits (get_token) and duration bounds (get_config) from the deployed
+ * contract, so the command handler accepts exactly what the contract will. Called once at worker
+ * startup and kept for the life of the process. Throws when any value cannot be read, so a
+ * misconfigured worker stops at startup instead of quoting the wrong limits.
+ */
+export async function loadCommandLimits(chain: ContractLimitsReader, addresses: Record<'USDC' | 'XLM', string>): Promise<CommandLimits> {
+  const read = async <T>(what: string, f: () => Promise<T>): Promise<T> => {
+    try { return await f(); } catch (e) {
+      throw new Error(`cannot read ${what} from the bounty contract: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  const tokenLimits = async (symbol: 'USDC' | 'XLM') => {
+    const address = addresses[symbol];
+    if (!address) throw new Error(`TOKEN_${symbol}_CONTRACT_ID is not set, so its limits cannot be read from the bounty contract`);
+    const l = await read(`get_token(${symbol})`, () => chain.getTokenLimits(address));
+    if (!l) throw new Error(`the bounty contract does not allow ${symbol} (${address}); get_token returned nothing`);
+    if (l.min_amount <= 0n || l.max_amount < l.min_amount) throw new Error(`the bounty contract returned invalid ${symbol} limits (${l.min_amount}..${l.max_amount})`);
+    return { address, min: l.min_amount, max: l.max_amount };
+  };
+  const config = await read('get_config', () => chain.getConfig());
+  // the handler works in whole days: round inwards so every accepted value is valid on chain
+  const minSecs = BigInt(config.min_duration_secs);
+  const maxSecs = BigInt(config.max_duration_secs);
+  const minDays = Number((minSecs + DAY_SECS - 1n) / DAY_SECS) || 1;
+  const maxDays = Number(maxSecs / DAY_SECS);
+  if (maxDays < minDays) throw new Error(`the bounty contract's duration bounds (${minSecs}..${maxSecs} s) do not contain a whole number of days`);
+  return { minDays, maxDays, tokens: { USDC: await tokenLimits('USDC'), XLM: await tokenLimits('XLM') } };
 }

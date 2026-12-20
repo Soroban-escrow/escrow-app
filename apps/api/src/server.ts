@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import type { Config } from './config.js';
-import { verifySignature } from './github/signature.js';
+import { hasSignatureHeader, verifySignature, WEBHOOK_BODY_LIMIT } from './github/signature.js';
 import { registerApi, type ApiDeps } from './routes/api.js';
 import { openApiDocument } from './routes/openapi.js';
 
@@ -63,10 +63,18 @@ export async function buildServer(cfg: Config, store: DeliveryStore, api?: ApiDe
   app.get('/openapi.json', async () => openApiDocument);
   if (api) registerApi(app, api);
 
-  app.post('/github/webhooks', async (req, reply) => {
+  const badSignature = { error: { code: 'bad_signature', message: 'invalid signature' } };
+  app.post('/github/webhooks', {
+    // #318: explicit limit (GitHub's own cap) rather than Fastify's 1 MiB default; a larger Content-Length is a 413 before reading.
+    bodyLimit: WEBHOOK_BODY_LIMIT,
+    // #318: onRequest runs before the body is read, so an unsigned request is rejected without buffering it.
+    onRequest: async (req, reply) => {
+      if (!hasSignatureHeader(req.headers['x-hub-signature-256'])) return reply.code(401).send(badSignature);
+    },
+  }, async (req, reply) => {
     const raw = req.body as Buffer;
     if (!verifySignature(cfg.GITHUB_WEBHOOK_SECRET, raw, req.headers['x-hub-signature-256'] as string | undefined)) {
-      return reply.code(401).send({ error: { code: 'bad_signature', message: 'invalid signature' } });
+      return reply.code(401).send(badSignature);
     }
     const id = req.headers['x-github-delivery'];
     const event = req.headers['x-github-event'];
@@ -74,6 +82,12 @@ export async function buildServer(cfg: Config, store: DeliveryStore, api?: ApiDe
       return reply.code(400).send({ error: { code: 'bad_request', message: 'missing delivery headers' } });
     }
     const deliveryLog = req.log.child({ deliveryId: id, githubEvent: event });
+    // #319: GitHub's ping (sent on install and on "Redeliver") needs no work. Answer it here so it is
+    // never queued, never stored as a delivery and never counted as an ignored job.
+    if (event === 'ping') {
+      deliveryLog.info('webhook ping acknowledged');
+      return reply.code(200).send({ pong: true });
+    }
     deliveryLog.info('webhook delivery received');
     let payload: unknown;
     try {

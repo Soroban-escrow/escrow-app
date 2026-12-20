@@ -10,6 +10,7 @@ interface Config { feeBps: number | null; tokens: TokenInfo[] }
 export default function Fund({ params }: { params: Promise<{ intentId: string }> }) {
   const { intentId } = use(params);
   const [intent, setIntent] = useState<Intent | null | undefined>(undefined);
+  const [loadError, setLoadError] = useState(false);
   const [csrf, setCsrf] = useState<string | null>(null);
   const [auto, setAuto] = useState(true);
   const tx = useSignedTransaction({ genericError: 'Something went wrong. Nothing was charged; you can try again.' });
@@ -18,10 +19,22 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
   const txHash = tx.hash;
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [feeBps, setFeeBps] = useState<number | null>(null);
+  const [confirmationTimedOut, setConfirmationTimedOut] = useState(false);
 
   const load = useCallback(async () => {
-    const r = await fetch(`/api/intents/${encodeURIComponent(intentId)}`);
-    setIntent(r.ok ? ((await r.json()) as Intent) : null);
+    setLoadError(false);
+    try {
+      const r = await fetch(`/api/intents/${encodeURIComponent(intentId)}`);
+      if (r.status === 404) {
+        setIntent(null);
+        return;
+      }
+      if (!r.ok) throw new Error('intent request failed');
+      setIntent((await r.json()) as Intent);
+    } catch {
+      setIntent(undefined);
+      setLoadError(true);
+    }
   }, [intentId]);
 
   useEffect(() => {
@@ -33,7 +46,14 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
   // after submitting, wait for the indexer to mark the intent used, then go to the bounty
   useEffect(() => {
     if (step !== 'waiting') return;
+    const startedAt = Date.now();
+    const timeoutMs = 5 * 60 * 1000;
     const t = setInterval(async () => {
+      if (Date.now() - startedAt >= timeoutMs) {
+        clearInterval(t);
+        setConfirmationTimedOut(true);
+        return;
+      }
       const r = await fetch(`/api/intents/${encodeURIComponent(intentId)}`);
       const i = r.ok ? ((await r.json()) as Intent) : null;
       if (i?.state === 'used' && i.bountyId) window.location.assign(`/b/${i.bountyId}`);
@@ -51,7 +71,7 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
     });
   }
 
-  if (intent === undefined) return <p className="muted">Loading…</p>;
+  if (intent === undefined) return loadError ? <><h1>Fund bounty</h1><div className="panel warn-panel"><p className="error" role="alert">We could not load this funding link. Please try again.</p><button type="button" className="ghost" onClick={() => void load()}>Retry</button></div></> : <p className="muted">Loading…</p>;
   if (intent === null) return <><h1>Funding link not found</h1><p className="muted">Check the link, or comment <code>/bounty</code> on the issue again.</p></>;
   const amount = money(intent.amount, intent.token, tokens);
   return (
@@ -67,12 +87,13 @@ export default function Fund({ params }: { params: Promise<{ intentId: string }>
       {intent.state === 'open' && (
         <>
           {!csrf && <p className="muted"><a href={`/api/auth/login?next=${encodeURIComponent(`/fund/${intentId}`)}`}>Sign in with GitHub</a> as the person who requested this bounty to continue.</p>}
+          <WalletSelector />
           <label className="check"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Pay automatically when I merge a PR (recommended)</label>
           <p className="muted">{auto ? 'A relayer may release this bounty when you merge, capped by the escrow limits.' : 'You will sign the release yourself after merging.'}</p>
           {!tokens.some((t) => t.address === intent.token) && <p className="error" role="alert">This token is not available in the current configuration.</p>}
           <p className="muted small">Before signing, confirm this account has enough balance and a trustline for the selected token. Freighter will show the exact transaction for review.</p>
           <button onClick={fund} disabled={!csrf || tx.busy || step !== 'idle' || !tokens.some((t) => t.address === intent.token)}>{step === 'signing' ? 'Confirm in Freighter…' : step === 'waiting' ? 'Waiting for confirmation…' : 'Connect wallet and fund'}</button>
-          {txHash && <p className="muted" role="status">Transaction submitted. Tracking confirmation… <a href={explorerTx(txHash)} rel="noreferrer noopener">View transaction ↗</a></p>}
+          {txHash && <p className="muted" role="status">{confirmationTimedOut ? 'Confirmation is taking longer than expected. Check the transaction status before retrying.' : 'Transaction submitted. Tracking confirmation…'} <a href={explorerTx(txHash)} rel="noreferrer noopener">View transaction ↗</a></p>}
           {err && <p className="error" role="alert">{err}</p>}
           <p className="muted small">You need a USDC trustline on your account for USDC bounties. We never ask for your secret key.</p>
         </>

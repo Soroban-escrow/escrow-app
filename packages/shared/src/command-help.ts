@@ -64,6 +64,14 @@ export const COMMANDS: readonly CommandInfo[] = [
     where: 'pull request',
   },
   {
+    kind: 'status',
+    syntax: '/bounty status',
+    example: '/bounty status',
+    description: 'Show the bounty on this issue: amount, status, deadline, linked PRs, payout and a link to its page.',
+    audience: 'anyone',
+    where: 'issue',
+  },
+  {
     kind: 'help',
     syntax: '/bounty help',
     example: '/bounty help',

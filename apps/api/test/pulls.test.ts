@@ -15,6 +15,25 @@ describe('parseClosingRefs', () => {
     expect(parseClosingRefs(null, 'o/r')).toEqual([]);
     expect(parseClosingRefs('closes #1 closes #1', 'o/r')).toEqual([1]);
   });
+
+  // #94: GitHub also accepts a full issue URL after a closing keyword.
+  it.each([
+    ['https URL in the same repo', 'Closes https://github.com/o/r/issues/12', [12]],
+    ['http and www', 'fixes http://www.github.com/o/r/issues/4', [4]],
+    ['keyword with a colon', 'Resolves: https://github.com/o/r/issues/8', [8]],
+    ['repo name differs only in case', 'closes https://github.com/O/R/issues/5', [5]],
+    ['URL followed by punctuation', 'Fixes https://github.com/o/r/issues/6.', [6]],
+    ['URL with a comment anchor', 'closes https://github.com/o/r/issues/9#issuecomment-1', [9]],
+    ['URL and short forms together, deduplicated', 'Closes https://github.com/o/r/issues/3, fixes #3 and closes o/r#2', [2, 3]],
+    ['URL in another repo is ignored', 'Closes https://github.com/other/x/issues/12', []],
+    ['repo whose name only starts like this one', 'Closes https://github.com/o/r2/issues/12', []],
+    ['pull request URL is not an issue', 'Closes https://github.com/o/r/pull/12', []],
+    ['URL without a closing keyword', 'See https://github.com/o/r/issues/12', []],
+    ['other hosts are ignored', 'Closes https://gitlab.com/o/r/issues/12', []],
+    ['number must end at a boundary', 'Closes https://github.com/o/r/issues/12abc', []],
+  ])('URL form: %s', (_name, body, expected) => {
+    expect(parseClosingRefs(body, 'o/r')).toEqual(expected);
+  });
 });
 
 let notes: string[];

@@ -55,6 +55,8 @@ const routes: Route[] = [
   { method: 'POST', path: '/admin/disputes/:id/reject', level: 'admin' },
   { method: 'GET', path: '/admin/payouts', level: 'admin' },
   { method: 'POST', path: '/admin/payouts/:id/retry', level: 'admin' },
+  { method: 'GET', path: '/admin/webhooks/failed', level: 'admin' },
+  { method: 'POST', path: '/admin/webhooks/failed/:id/retry', level: 'admin' },
   { method: 'GET', path: '/admin/status', level: 'admin' },
 ];
 

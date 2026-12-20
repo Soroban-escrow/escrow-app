@@ -67,3 +67,17 @@ describe('Account lists distinguish loading, empty and failed (#276)', () => {
     expect(html).toContain('View payout transaction');
   });
 });
+
+describe('Earnings show why a payout waits on the wallet (#315)', () => {
+  const reason = 'Your wallet has no USDC trustline, so it cannot receive a USDC payout. Add a USDC trustline to it.';
+
+  it('shows the reason on a PENDING_WALLET payout', () => {
+    const html = earningsHtml({ kind: 'ok', items: [{ ...earning, status: 'PENDING_WALLET', txHash: null, lastError: reason }] });
+    expect(html).toContain('no USDC trustline');
+  });
+
+  it('does not show internal errors of payouts in other states', () => {
+    const html = earningsHtml({ kind: 'ok', items: [{ ...earning, status: 'FAILED', lastError: 'gave up after 12 attempts: rpc timeout' }] });
+    expect(html).not.toContain('rpc timeout');
+  });
+});

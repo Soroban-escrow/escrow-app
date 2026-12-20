@@ -377,19 +377,40 @@ Each group is optional. Leave it unset and that feature stays off.
 | Group | Variables | Effect when set |
 |---|---|---|
 | **GitHub App** | `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Bot comments, labels, PR tracking, GitHub sign-in. **All five or none** — a partial set is rejected. |
-| **Relayer** | `RELAYER_SECRET`, `RELAYER_MIN_XLM_ALERT` | Automatic release on merge. **Refused outright on mainnet** — use a KMS signer there. |
+| **Relayer** | `RELAYER_SECRET`, `RELAYER_MIN_XLM_ALERT`, `PAYOUT_MAX_ATTEMPTS`, `STELLAR_HORIZON_URL`, `USDC_ISSUER` | Automatic release on merge. **Refused outright on mainnet** — use a KMS signer there. A payout is marked `FAILED` after `PAYOUT_MAX_ATTEMPTS` (default 12) failed attempts; a winner without a USDC trustline (checked on `STELLAR_HORIZON_URL`, issuer `USDC_ISSUER` when set) is put back to `PENDING_WALLET` instead of submitted. |
 | **AI review** | `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_MAX_REVIEWS_PER_PR_PER_DAY`, `AI_MAX_REVIEWS_PER_REPO_PER_DAY` | Advisory PR reviews, capped per PR and per repo per day. |
 | **Proxy** | `TRUST_PROXY` | Behind Render/Vercel/nginx, set the number of proxy hops (e.g. `1`) or a comma-separated list of proxy IPs/CIDRs so rate limits apply per real client IP instead of per proxy. Unset by default (no proxy trusted); `true` and `/0` ranges are rejected. |
 | **Admin** | `ADMIN_GITHUB_IDS` | Comma-separated GitHub user ids that get `/admin`. Re-applied on every login. |
-| **Alerts** | `ALERT_WEBHOOK_URL` | Low relayer balance, failed payouts, indexer lag, stale disputes. |
+| **Alerts** | `ALERT_WEBHOOK_URL`, `ALERT_WEBHOOK_FORMAT` | Low relayer balance, failed payouts, indexer lag, stale disputes. `ALERT_WEBHOOK_FORMAT` is `slack`, `discord` or `generic` (default) so the payload matches the receiver. |
 | **Web CSP** | `CSP_MODE`, `CSP_REPORT_URI` | Content-Security-Policy is sent report-only by default. `CSP_MODE=enforce` enforces it. `CSP_REPORT_URI` receives violation reports. See [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md#web-response-headers). |
 | **Cache purge** | web: `REVALIDATE_SECRET`; API/worker: `REVALIDATE_URL`, `REVALIDATE_SECRET` | After a bounty changes state, the worker asks the web app to purge cached pages. Set the same secret (32+ characters) on both. Unset disables purging; pages then refresh when their short revalidation period ends. |
 | **Error reporting** (web) | `NEXT_PUBLIC_ERROR_REPORTING_DSN`, `NEXT_PUBLIC_RELEASE`, `NEXT_PUBLIC_VITALS_SAMPLE_RATE` | Build-time values. With no DSN, nothing is sent. The DSN must be a Sentry or GlitchTip project DSN (`https://<key>@<host>/<project>`). `NEXT_PUBLIC_RELEASE` tags events with the git SHA; `NEXT_PUBLIC_VITALS_SAMPLE_RATE` (0 to 1, default 0.1) sets the share of Core Web Vitals reported. Event fields are scrubbed before sending. |
 | **Network** | `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE`, `TOKEN_USDC_CONTRACT_ID`, `TOKEN_XLM_CONTRACT_ID` | Defaults to Stellar **testnet**. |
 | **Network** (web) | `NEXT_PUBLIC_STELLAR_NETWORK`, `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE`, `NEXT_PUBLIC_HORIZON_URL`, `NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE` | Build-time values, all read through `apps/web/src/lib/network.ts`. `NEXT_PUBLIC_STELLAR_NETWORK` (`testnet` by default, `public`, `futurenet` or `local`) picks the label, passphrase, Horizon and explorer; the others override one value each. `next dev`, `next build` and `next start` fail when an override belongs to a different network. The browser reaches Horizon through `/horizon/accounts/:id` on the web origin. |
 
+### Web app environment variables
+
+Build-time values only — set at `next build` time, not just at `next start`:
+
+| Variable | Purpose | Default | Public |
+|---|---|---|---|
+| `NEXT_PUBLIC_WEB_URL` | Web origin for metadata and links in GitHub comments. | `http://localhost:3000` | ✓ |
+| `NEXT_PUBLIC_STELLAR_NETWORK` | Selects network defaults: `testnet`, `public` (mainnet), `futurenet`, or `local`. | `testnet` | ✓ |
+| `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE` | Stellar network passphrase; override to test a different network. | Determined by `NEXT_PUBLIC_STELLAR_NETWORK` | ✓ |
+| `NEXT_PUBLIC_HORIZON_URL` | Stellar Horizon API endpoint for account lookups. | Determined by `NEXT_PUBLIC_STELLAR_NETWORK` | ✓ |
+| `NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE` | Transaction explorer URL with `{hash}` placeholder, e.g. `https://stellar.expert/explorer/testnet/tx/{hash}`. | Determined by `NEXT_PUBLIC_STELLAR_NETWORK` | ✓ |
+| `NEXT_PUBLIC_TOKEN_USDC` | USDC token contract ID for this network. | — | ✓ |
+| `NEXT_PUBLIC_TOKEN_XLM` | XLM token contract ID for this network (usually empty; XLM is native). | — | ✓ |
+| `NEXT_PUBLIC_ERROR_REPORTING_DSN` | Sentry or GlitchTip project DSN for error reporting. | — | ✓ |
+| `NEXT_PUBLIC_RELEASE` | Release identifier (usually git SHA) to tag errors. | — | ✓ |
+| `NEXT_PUBLIC_VITALS_SAMPLE_RATE` | Share of Core Web Vitals to report (0–1). | `0.1` | ✓ |
+| `NEXT_PUBLIC_GITHUB_APP_SLUG` | GitHub App slug, used to construct OAuth callback URL. | — | ✓ |
+| `NEXT_PUBLIC_USDC_ISSUER` | USDC token issuer address (for display only). | — | ✓ |
+| `API_INTERNAL_URL` | API base URL for server-side rewrites (`/api/*` → API server). **Set at build time.** | `http://localhost:3001` | ✗ |
+
 > **Note for deployment:** `API_INTERNAL_URL` is read when `next build` runs — Next bakes rewrite
-> destinations into the build. Set it at build time, not only at start.
+> destinations into the build. Set it at build time, not only at start. All `NEXT_PUBLIC_*` variables are
+> inlined and exposed in the browser; treat them as public.
 
 ---
 
@@ -405,6 +426,7 @@ table no longer matches it.
 | `/bounty <amount> [USDC\|XLM] [<days>d]` e.g. `/bounty 50 USDC 14d` | Fund this issue. The bot replies with a funding link; the token defaults to USDC and the duration to 14 days. | Collaborators with write access, on an issue |
 | `/bounty dispute <reason>` e.g. `/bounty dispute the merged PR does not meet the criteria` | Flag a problem on a bountied issue for a human arbiter. | The bounty maintainer or an author of a linked PR, on an issue |
 | `/bounty review` | Queue a fresh AI review of this pull request against the bounty criteria. | Collaborators with write access, on a pull request |
+| `/bounty status` | Show the bounty on this issue: amount, status, deadline, linked PRs, payout and a link to its page. | Anyone, on an issue |
 | `/bounty help` | List these commands. | Anyone, on an issue or pull request |
 
 ---

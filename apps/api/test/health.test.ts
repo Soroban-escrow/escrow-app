@@ -9,7 +9,7 @@ beforeEach(() => db.$executeRawUnsafe('TRUNCATE "IndexerCursor"'));
 describe('healthReport', () => {
   it('is ok with a fresh indexer and reachable RPC', async () => {
     await db.indexerCursor.create({ data: { id: 'bounty_escrow', ledger: 990 } });
-    expect(await healthReport({ db, latestLedger: async () => 1000 })).toEqual({ ok: true, db: true, rpc: true, redis: true, indexerLagLedgers: 10 });
+    expect(await healthReport({ db, latestLedger: async () => 1000 })).toMatchObject({ ok: true, db: true, rpc: true, redis: true, indexerLagLedgers: 10, dbPool: expect.any(Object), queueDepth: null });
   });
   it('is ok before the indexer has a cursor', async () => {
     expect((await healthReport({ db, latestLedger: async () => 1000 })).indexerLagLedgers).toBeNull();

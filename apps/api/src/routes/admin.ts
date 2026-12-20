@@ -3,9 +3,11 @@ import { StrKey } from '@stellar/stellar-sdk';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db.js';
+import type { WebhookDeadLetters } from '../worker/queue.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
 import { chainError, err, ser, type Authed } from './http.js';
 import { mutationLimit } from './limits.js';
+import { notifyDisputeRejected, type IssueCommenter } from '../github/sync.js';
 
 export interface AdminChain {
   buildOpenDisputeTx(arbiter: string, bountyId: bigint): Promise<string>;
@@ -22,6 +24,8 @@ export interface AdminDeps {
   adminGithubIds: bigint[];
   /** Hours before a dispute counts as overdue. Defaults to DISPUTE_REVIEW_HOURS; returned by /admin/status for the UI label. */
   disputeReviewHours?: number;
+  /** Webhook jobs that exhausted their retries (#317). Without it the routes answer 503. */
+  webhooks?: WebhookDeadLetters;
 }
 
 export const arbiterAddressSchema = z.object({ arbiterAddress: z.string().refine((a) => StrKey.isValidEd25519PublicKey(a)) });
@@ -34,6 +38,9 @@ export const disputeResolveSchema = z.object({
 export const disputeRejectSchema = z.object({ note: z.string().min(1).max(1000) });
 export const PAYOUT_STATUSES = ['FAILED', 'PENDING_WALLET', 'AWAITING_MAINTAINER', 'QUEUED', 'SUBMITTED', 'CONFIRMED'] as const;
 export const payoutQuerySchema = z.object({ status: z.enum(PAYOUT_STATUSES).default('FAILED') });
+export const failedWebhooksQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) });
+/** GitHub delivery ids are GUIDs; anything else cannot be a job id we created. */
+const deliveryIdOk = (id: string) => /^[A-Za-z0-9-]{1,100}$/.test(id);
 
 export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutating: boolean) => object) {
   const now = () => (d.now ?? (() => new Date()))();
@@ -118,7 +125,22 @@ export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutat
     // safeParse: an unknown status is a client error, not an unhandled ZodError (500)
     const query = payoutQuerySchema.safeParse(req.query);
     if (!query.success) return err(reply, 400, 'bad_request', `status must be one of: ${PAYOUT_STATUSES.join(', ')}`);
-    return ser(await d.db.payout.findMany({ where: { status: query.data.status }, orderBy: { updatedAt: 'desc' }, take: 100 }));
+    const rows = await d.db.payout.findMany({
+      where: { status: query.data.status },
+      orderBy: { updatedAt: 'desc' },
+      take: 100,
+      include: { bounty: { select: { repo: { select: { fullName: true } } } } },
+    });
+    const authorIds = [...new Set(rows.map((p) => p.winnerGithubId))];
+    const users = authorIds.length > 0
+      ? await d.db.user.findMany({ where: { githubId: { in: authorIds } }, select: { githubId: true, githubLogin: true } })
+      : [];
+    const loginById = new Map(users.map((u) => [u.githubId.toString(), u.githubLogin]));
+    return ser(rows.map((p) => ({
+      ...p,
+      authorLogin: loginById.get(p.winnerGithubId.toString()) ?? null,
+      repoFullName: p.bounty.repo?.fullName ?? null,
+    })));
   });
 
   /** Only payouts with no submitted transaction can be re-queued; one with a hash must be checked on chain first. */
@@ -131,6 +153,28 @@ export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutat
     if (p.txHash) return err(reply, 409, 'has_tx_hash', 'a transaction was already submitted; verify it on chain instead of retrying');
     await d.db.payout.update({ where: { id }, data: { status: 'QUEUED', attempts: 0, lastError: null } });
     await audit(req, 'payout.retry', `payout:${id}`, {});
+    return { ok: true };
+  });
+
+  // #317: the dead-letter list. A job lands here only after all its attempts failed; before this, failures were only in logs.
+  app.get('/admin/webhooks/failed', adminOnly(false), async (req, reply) => {
+    if (!(await guard(req, reply))) return reply;
+    if (!d.webhooks) return err(reply, 503, 'queue_unavailable', 'webhook queue is not configured');
+    const query = failedWebhooksQuerySchema.safeParse(req.query);
+    if (!query.success) return err(reply, 400, 'bad_request', 'limit must be an integer from 1 to 500');
+    return d.webhooks.listFailed(query.data.limit);
+  });
+
+  /** Re-enqueues a failed delivery under its own job id, with a fresh attempt budget. */
+  app.post('/admin/webhooks/failed/:id/retry', adminOnly(true), async (req, reply) => {
+    if (!(await guard(req, reply))) return reply;
+    if (!d.webhooks) return err(reply, 503, 'queue_unavailable', 'webhook queue is not configured');
+    const id = (req.params as { id: string }).id;
+    if (!deliveryIdOk(id)) return err(reply, 404, 'not_found', 'failed webhook not found');
+    const result = await d.webhooks.retry(id);
+    if (result === 'not_found') return err(reply, 404, 'not_found', 'failed webhook not found');
+    if (result === 'not_failed') return err(reply, 409, 'wrong_state', 'the job is not in the failed list');
+    await audit(req, 'webhook.retry', `webhook:${id}`, {});
     return { ok: true };
   });
 

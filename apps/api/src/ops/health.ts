@@ -6,16 +6,18 @@ export interface HealthDeps {
   redisPing?: () => Promise<unknown>;
   /** ledgers behind the tip that we still call healthy (60 is about 5 minutes) */
   maxLagLedgers?: number;
+  queueDepth?: () => Promise<number>;
 }
 
 const check = async (fn: () => Promise<unknown>) => { try { await fn(); return true; } catch { return false; } };
 
 /** Dependency checks for /health. 503 when the database or RPC is unreachable or the indexer is far behind. */
 export async function healthReport(d: HealthDeps) {
-  const [dbOk, rpcOk, redisOk] = await Promise.all([
+  const [dbOk, rpcOk, redisOk, queueDepth] = await Promise.all([
     check(() => d.db.$queryRaw`SELECT 1`),
     check(d.latestLedger),
     d.redisPing ? check(d.redisPing) : Promise.resolve(true),
+    d.queueDepth ? d.queueDepth().catch(() => null) : Promise.resolve(null),
   ]);
   let indexerLag: number | null = null;
   if (dbOk && rpcOk) {
@@ -23,5 +25,13 @@ export async function healthReport(d: HealthDeps) {
     indexerLag = cursor ? Math.max(0, tip - cursor.ledger) : null;
   }
   const lagOk = indexerLag === null || indexerLag <= (d.maxLagLedgers ?? 60);
-  return { ok: dbOk && rpcOk && redisOk && lagOk, db: dbOk, rpc: rpcOk, redis: redisOk, indexerLagLedgers: indexerLag };
+  return {
+    ok: dbOk && rpcOk && redisOk && lagOk,
+    db: dbOk,
+    rpc: rpcOk,
+    redis: redisOk,
+    indexerLagLedgers: indexerLag,
+    dbPool: { total: d.db.pool.totalCount, idle: d.db.pool.idleCount, waiting: d.db.pool.waitingCount },
+    queueDepth,
+  };
 }

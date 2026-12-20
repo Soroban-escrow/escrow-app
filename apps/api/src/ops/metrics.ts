@@ -12,6 +12,8 @@ export const METRICS_KEY = 'skillescrow:metrics:jobs:v1';
 export const PAYOUT_STATUSES = ['PENDING_WALLET', 'QUEUED', 'SUBMITTED', 'CONFIRMED', 'FAILED', 'AWAITING_MAINTAINER'] as const;
 export const WEBHOOK_RESULTS = ['success', 'ignored', 'error'] as const;
 export const REVIEW_OUTCOMES = ['reviewed', 'cached', 'draft', 'closed', 'rate_limited', 'no_bounty', 'no_pr', 'error'] as const;
+/** Hash field (in METRICS_KEY) holding the relayer's last observed XLM balance, written by the alert pass (#314). */
+export const RELAYER_BALANCE_FIELD = 'gauge:relayer_xlm_balance';
 export const QUEUE_STATES = ['waiting', 'active', 'delayed', 'failed'] as const;
 
 type QueueState = (typeof QUEUE_STATES)[number];
@@ -24,6 +26,8 @@ export interface MetricsSnapshot {
   webhookQueue: QueueCounts;
   reviewQueue: QueueCounts;
   jobCounters: Record<string, string>;
+  /** Last relayer XLM balance the worker's alert pass saw; null when none has been recorded. */
+  relayerXlmBalance?: number | null;
 }
 
 const encodeLabel = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
@@ -66,7 +70,17 @@ export function renderMetrics(snapshot: MetricsSnapshot): string {
   for (const result of WEBHOOK_RESULTS) add(`skillescrow_webhook_jobs_total{result="${result}"} ${safeNumber(snapshot.jobCounters[`webhook:${result}`])}\n`);
   add(help('skillescrow_ai_reviews_total', 'AI review processing attempts by outcome since metric initialization.', 'counter'));
   for (const outcome of REVIEW_OUTCOMES) add(`skillescrow_ai_reviews_total{outcome="${encodeLabel(outcome)}"} ${safeNumber(snapshot.jobCounters[`review:${outcome}`])}\n`);
+  add(help('skillescrow_relayer_xlm_balance', 'XLM balance of the relayer account, as last read by the worker alert pass.', 'gauge'));
+  // Absent until the worker has read a balance: unknown is not zero.
+  const balance = snapshot.relayerXlmBalance;
+  if (typeof balance === 'number' && Number.isFinite(balance)) add(`skillescrow_relayer_xlm_balance ${balance}\n`);
   return lines.join('');
+}
+
+/** Stores the relayer balance for the API's /metrics scrape. Called by the worker's alert pass (#314). */
+export async function recordRelayerBalance(redis: Pick<Redis, 'hset'>, xlm: number): Promise<void> {
+  if (!Number.isFinite(xlm) || xlm < 0) return;
+  await redis.hset(METRICS_KEY, RELAYER_BALANCE_FIELD, String(xlm));
 }
 
 /** Worker-side counters share Redis with the API scraper. Never use user-generated label values. */
@@ -108,6 +122,7 @@ export async function collectMetrics(db: Db, latestLedger: () => Promise<number>
       webhookQueue: queueCounts(webhookCounts),
       reviewQueue: queueCounts(reviewCounts),
       jobCounters,
+      relayerXlmBalance: jobCounters[RELAYER_BALANCE_FIELD] === undefined ? null : Number(jobCounters[RELAYER_BALANCE_FIELD]),
     });
   } finally {
     await Promise.allSettled([webhookQueue.close(), reviewQueue.close()]);

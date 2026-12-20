@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
+import { WEBHOOK_BODY_LIMIT } from '../src/github/signature.js';
 import { buildServer, type DeliveryStore } from '../src/server.js';
 
 const env = {
@@ -17,15 +18,16 @@ function fake() {
   const seen = new Set<string>();
   const queued: string[] = [];
   const control = { failEnqueue: false };
+  const inserted: string[] = [];
   const store: DeliveryStore = {
-    insert: async (id) => (seen.has(id) ? false : (seen.add(id), true)),
+    insert: async (id) => (inserted.push(id), seen.has(id) ? false : (seen.add(id), true)),
     remove: async (id) => void seen.delete(id),
     enqueue: async (id) => {
       if (control.failEnqueue) throw new Error('redis: connection refused');
       queued.push(id);
     },
   };
-  return { store, queued, control };
+  return { store, queued, control, inserted };
 }
 
 const post = (app: Awaited<ReturnType<typeof buildServer>>, body: string, headers: Record<string, string>) =>
@@ -79,5 +81,57 @@ describe('webhook', () => {
   it('health', async () => {
     const app = await buildServer(loadConfig(env), fake().store);
     expect((await app.inject('/health')).statusCode).toBe(200);
+  });
+});
+
+describe('webhook body limit and header precheck (#318)', () => {
+  const h = { 'x-github-delivery': 'd9', 'x-github-event': 'issues' };
+  it('rejects a request without a signature header before reading the body', async () => {
+    const { store, queued } = fake();
+    const app = await buildServer(loadConfig(env), store);
+    // oversized and unsigned: a 401 (not a 413) shows the header was checked before the body was read
+    const r = await post(app, 'a'.repeat(WEBHOOK_BODY_LIMIT + 1), h);
+    expect(r.statusCode).toBe(401);
+    expect(r.json().error.code).toBe('bad_signature');
+    expect((await post(app, '{}', { ...h, 'x-hub-signature-256': 'sha1=abc' })).statusCode).toBe(401);
+    expect((await post(app, '{}', { ...h, 'x-hub-signature-256': 'sha256=' })).statusCode).toBe(401);
+    expect(queued).toEqual([]);
+  });
+  it('sets an explicit 25 MB limit and rejects a larger body with 413', async () => {
+    expect(WEBHOOK_BODY_LIMIT).toBe(25 * 1024 * 1024);
+    const { store, queued } = fake();
+    const app = await buildServer(loadConfig(env), store);
+    const big = '"' + 'a'.repeat(WEBHOOK_BODY_LIMIT) + '"';
+    const r = await post(app, big, { ...h, 'x-hub-signature-256': sign(big) });
+    expect(r.statusCode).toBe(413);
+    expect(queued).toEqual([]);
+  });
+  it('accepts a signed body above Fastify\'s 1 MiB default', async () => {
+    const { store, queued } = fake();
+    const app = await buildServer(loadConfig(env), store);
+    const body = JSON.stringify({ action: 'opened', pad: 'a'.repeat(2 * 1024 * 1024) });
+    const r = await post(app, body, { ...h, 'x-hub-signature-256': sign(body) });
+    expect(r.statusCode).toBe(202);
+    expect(queued).toEqual(['d9']);
+  });
+});
+
+describe('webhook ping (#319)', () => {
+  const body = JSON.stringify({ zen: 'Keep it logically awesome.', hook_id: 1 });
+  it('acknowledges a signed ping without storing or queueing it', async () => {
+    const { store, queued, inserted } = fake();
+    const app = await buildServer(loadConfig(env), store);
+    const r = await post(app, body, { 'x-hub-signature-256': sign(body), 'x-github-delivery': 'p1', 'x-github-event': 'ping' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ pong: true });
+    expect(inserted).toEqual([]);
+    expect(queued).toEqual([]);
+  });
+  it('still requires a valid signature for a ping', async () => {
+    const { store, queued } = fake();
+    const app = await buildServer(loadConfig(env), store);
+    const r = await post(app, body, { 'x-hub-signature-256': sign('other'), 'x-github-delivery': 'p1', 'x-github-event': 'ping' });
+    expect(r.statusCode).toBe(401);
+    expect(queued).toEqual([]);
   });
 });

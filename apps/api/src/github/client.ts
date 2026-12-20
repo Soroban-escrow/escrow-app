@@ -9,6 +9,7 @@ export interface GithubClientConfig {
   appId: string;
   /** PEM, with real newlines or literal \n */
   privateKey: string;
+  /** GitHub API base URL, defaults to https://api.github.com for GitHub.com or the Enterprise Server URL */
   apiUrl?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -47,7 +48,7 @@ export function createGithubClient(cfg: GithubClientConfig) {
     const pending = inFlight.get(key);
     if (pending) return pending;
     const hit = tokens.get(key);
-    if (!force && hit && hit.expiresAt - 60_000 > now()) return hit.token;
+    if (!force && hit && hit.expiresAt - 300_000 > now()) return hit.token;
     const request = (async () => {
       const r = await doFetch(`${api}/app/installations/${key}/access_tokens`, { method: 'POST', headers: { ...base, authorization: `Bearer ${appJwt()}` } });
       if (!r.ok) throw new GithubError(r.status, `installation token: ${r.status}`);

@@ -10,6 +10,8 @@ export default {
   transpilePackages: ['@skillescrow/shared'],
   // Source maps are not served publicly. Upload them to the error tracker from CI instead.
   productionBrowserSourceMaps: false,
+  poweredByHeader: false,
+  reactStrictMode: true,
   async headers() {
     return headerRules(process.env);
   },

@@ -40,7 +40,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   };
 });
 
-import { createChain } from '../src/chain/client.js';
+import { ALLOWED_CONTRACT_FUNCTIONS, createChain } from '../src/chain/client.js';
 
 const cfg = {
   rpcUrl: 'https://rpc.example',
@@ -130,5 +130,27 @@ describe('submitSigned', () => {
     fakeTx.operations = [invokeOp(CONTRACT, 'set_config')];
     await expect(chain.submitSigned('XDR')).rejects.toThrow('function not allowed');
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('exports ALLOWED_CONTRACT_FUNCTIONS with caller roles and accepts new functions (#305)', async () => {
+    expect(ALLOWED_CONTRACT_FUNCTIONS).toEqual({
+      fund_bounty: 'maintainer',
+      release: 'maintainer',
+      refund: 'maintainer',
+      open_dispute: 'arbiter',
+      resolve: 'arbiter',
+      top_up: 'maintainer',
+      extend_deadline: 'maintainer',
+      claim: 'winner',
+      expire_dispute: 'arbiter',
+    });
+
+    const send = vi.fn().mockResolvedValue({ status: 'PENDING', hash: 'claim-hash' });
+    const chain = makeChain(send);
+    for (const fn of ['top_up', 'extend_deadline', 'claim', 'expire_dispute']) {
+      fakeTx.operations = [invokeOp(CONTRACT, fn)];
+      await expect(chain.submitSigned('XDR')).resolves.toBe('claim-hash');
+    }
+    expect(send).toHaveBeenCalledTimes(4);
   });
 });
