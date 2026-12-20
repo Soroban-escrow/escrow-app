@@ -284,7 +284,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
     if (!/^\d{1,18}$/.test(id)) return err(reply, 404, 'not_found', 'bounty not found');
     const b = await d.db.bounty.findFirst({
       where: { id: BigInt(id), repo: { is: { private: false } } },
-      include: { repo: { select: { fullName: true } }, prs: { include: { pr: { include: { reviews: { orderBy: { createdAt: 'desc' }, take: 1 } } } } }, payouts: true },
+      include: { repo: { select: { fullName: true } }, prs: { include: { pr: { include: { reviews: { orderBy: { createdAt: 'desc' }, take: 1 } } } } }, payouts: { select: { status: true, prNumber: true, txHash: true, createdAt: true, updatedAt: true } } },
     });
     if (!b) return err(reply, 404, 'not_found', 'bounty not found');
     // #97: the same rankPrs ranking the PR comment shows; null for closed, merged or unreviewed PRs
