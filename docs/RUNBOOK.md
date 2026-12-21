@@ -104,6 +104,18 @@ The webhook route also rejects a request without an `X-Hub-Signature-256: sha256
 - **First actions:** Run `pnpm reindex --from-ledger <from>` from the `from` ledger in the alert to rebuild the cache from events. Verify the indexer cursor ledger catches up to the chain tip.
 - **When to escalate:** If the gap contains bounty state changes that cannot be replayed (RPC no longer retains them) or if reindex cannot recover the range.
 
+### <a id="alert-webhook-jobs-failed"></a>`Webhook queue has <N> failed job(s) (alert above <max>)`
+- **What it means:** More than `WEBHOOK_FAILED_ALERT` (default 0) webhook jobs sit in BullMQ's failed set, i.e. they used all 5 attempts (#89). The worker reads the count every minute; the alert repeats at most once an hour while it stays above the threshold.
+- **Likely causes:** GitHub App credentials missing or revoked, a DB migration not applied, or a code bug in a webhook handler.
+- **First actions:** List them with `GET /admin/webhooks/failed` and read `error` (see [Failed webhook jobs](#failed-webhook-jobs-dead-letter-list-317)). Fix the cause, then replay each with `POST /admin/webhooks/failed/<deliveryId>/retry`.
+- **When to escalate:** If replayed jobs fail again, or the count keeps growing after the fix.
+
+### <a id="alert-webhook-backlog"></a>`Webhook queue has <N> job(s) waiting (alert above <max>)`
+- **What it means:** More than `WEBHOOK_WAITING_ALERT` (default 500) webhook jobs are waiting to run (#89), so GitHub events are being handled late.
+- **Likely causes:** The worker process is stopped or crash-looping, Redis is unreachable from the worker, or a burst of GitHub events larger than the worker can drain.
+- **First actions:** Check that the worker is running and its logs; `skillescrow_queue_jobs{queue="webhooks",state="waiting"}` shows whether the backlog is draining. Restart or scale the worker.
+- **When to escalate:** If the backlog keeps growing with a healthy worker.
+
 ### <a id="alert-disputes-overdue"></a>`<N> dispute(s) older than 36 h`
 - **What it means:** One or more disputes in `requested` or `opened_onchain` state have been open for over 36 hours.
 - **Likely causes:** Arbiter backlog, missing evidence from maintainer/contributor, or stalled on-chain `resolve` transaction.

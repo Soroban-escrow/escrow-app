@@ -84,6 +84,10 @@ const schema = z.object({
   ALERT_WEBHOOK_FORMAT: z.enum(['slack', 'discord', 'generic']).default('generic'),
   /** A payout left SUBMITTED longer than this raises an alert with its bounty and tx hash (#87). */
   ALERT_SUBMITTED_STALE_MINUTES: z.coerce.number().positive().default(10),
+  /** #89: alert when more webhook jobs than this sit in the queue's failed (dead-letter) set. */
+  WEBHOOK_FAILED_ALERT: z.coerce.number().int().nonnegative().default(0),
+  /** #89: alert when more webhook jobs than this are waiting to run. */
+  WEBHOOK_WAITING_ALERT: z.coerce.number().int().nonnegative().default(500),
   /** A payout that has failed this many times is marked FAILED instead of retrying again (#313). */
   PAYOUT_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(12),
   /** Horizon server used to check that a winner can hold the payout token before the relayer submits (#315). */

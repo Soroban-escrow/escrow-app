@@ -3,6 +3,7 @@ import { DisputeStatus } from '@prisma/client';
 import type { Db } from '../db.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
 import { GAVE_UP_PREFIX } from '../payouts/payout.js';
+import type { WebhookQueueCounts } from '../worker/queue.js';
 
 export interface AlertInputs {
   db: Db;
@@ -17,7 +18,17 @@ export interface AlertInputs {
   recordRelayerBalance?: (xlm: number) => Promise<void>;
   indexerLagAlertLedgers?: number;
   lagMonitor?: (lag: number, now: Date) => boolean;
+  /** #89: reads the webhook queue's BullMQ failed and waiting counts. Skipped when unset. */
+  webhookQueue?: () => Promise<WebhookQueueCounts>;
+  /** Alert when more webhook jobs than this sit in the failed (dead-letter) set. Default 0. */
+  webhookFailedAlert?: number;
+  /** Alert when more webhook jobs than this are waiting to run. Default 500. */
+  webhookWaitingAlert?: number;
 }
+
+export const WEBHOOK_FAILED_PREFIX = 'Webhook queue has ';
+const WEBHOOK_FAILED_SUFFIX = ' failed job(s)';
+const WEBHOOK_WAITING_SUFFIX = ' job(s) waiting';
 
 const HOUR_MS = 3600e3;
 
@@ -53,6 +64,15 @@ export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   if (a.lagMonitor ? a.lagMonitor(overThreshold ? lag : 0, now) : overThreshold) {
     out.push(`Indexer is ${lag} ledgers behind — see ${RUNBOOK_URL}#alert-indexer-lag`);
   }
+  // #89: failed webhook jobs were only logged; alert on the dead-letter set and on a growing backlog.
+  if (a.webhookQueue) {
+    const q = await a.webhookQueue();
+    const failedMax = a.webhookFailedAlert ?? 0;
+    const waitingMax = a.webhookWaitingAlert ?? 500;
+    if (q.failed > failedMax) out.push(`${WEBHOOK_FAILED_PREFIX}${q.failed}${WEBHOOK_FAILED_SUFFIX} (alert above ${failedMax}) — see ${RUNBOOK_URL}#alert-webhook-jobs-failed`);
+    if (q.waiting > waitingMax) out.push(`${WEBHOOK_FAILED_PREFIX}${q.waiting}${WEBHOOK_WAITING_SUFFIX} (alert above ${waitingMax}) — see ${RUNBOOK_URL}#alert-webhook-backlog`);
+  }
+
   const stale = await a.db.dispute.count({ where: { status: { in: [DisputeStatus.REQUESTED, DisputeStatus.OPENED_ONCHAIN] }, createdAt: { lt: new Date(now.getTime() - DISPUTE_REVIEW_HOURS * HOUR_MS) } } });
   if (stale > 0) out.push(`${stale} dispute(s) older than ${DISPUTE_REVIEW_HOURS} h — see ${RUNBOOK_URL}#alert-disputes-overdue`);
 
@@ -151,6 +171,14 @@ export function alertPayload(format: AlertWebhookFormat, message: string): Recor
   }
 }
 
+/** Alerts whose text carries a changing count share one cooldown key, so they are not re-sent every minute. */
+function alertCooldownKey(m: string): string {
+  if (m.startsWith('Indexer is ') && m.includes(' ledgers behind')) return 'indexer_lag';
+  if (m.startsWith(WEBHOOK_FAILED_PREFIX) && m.includes(WEBHOOK_FAILED_SUFFIX)) return 'webhook_failed';
+  if (m.startsWith(WEBHOOK_FAILED_PREFIX) && m.includes(WEBHOOK_WAITING_SUFFIX)) return 'webhook_waiting';
+  return m;
+}
+
 /** Sends alerts to the webhook, at most once per message per cooldown. */
 export function alertSender(
   url: string | undefined,
@@ -163,7 +191,7 @@ export function alertSender(
   return async (messages: string[], now = Date.now()) => {
     for (const m of messages) {
       // The measured lag changes each minute; keep its cooldown key stable.
-      const key = m.startsWith('Indexer is ') && m.includes(' ledgers behind') ? 'indexer_lag' : m;
+      const key = alertCooldownKey(m);
       if (!await store.claim(key, now, cooldownMs)) continue;
       log('ALERT', m);
       if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(alertPayload(format, m)) }).catch(() => {});

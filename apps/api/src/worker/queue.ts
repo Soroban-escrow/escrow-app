@@ -48,6 +48,25 @@ export function deadLetters(queue: FailedJobSource): WebhookDeadLetters {
   };
 }
 
+/** The parts of a BullMQ queue the alert pass reads (#89); tests pass a fake. */
+export interface QueueCountSource {
+  getJobCounts(...types: ('failed' | 'waiting')[]): Promise<Partial<Record<string, number>>>;
+}
+export interface WebhookQueueCounts { failed: number; waiting: number }
+
+/** Failed (dead-letter) and waiting (backlog) job counts for the webhook queue (#89). */
+export async function webhookQueueCounts(queue: QueueCountSource): Promise<WebhookQueueCounts> {
+  const counts = await queue.getJobCounts('failed', 'waiting');
+  return { failed: counts.failed ?? 0, waiting: counts.waiting ?? 0 };
+}
+
+/** Read-only handle on the webhook queue for the worker's alert pass (#89). */
+export function webhookQueueMonitor(redisUrl: string) {
+  const conn = connection(redisUrl);
+  const queue = new Queue<WebhookJob>(WEBHOOKS, { connection: conn });
+  return { counts: () => webhookQueueCounts(queue), close: async () => { await queue.close(); conn.disconnect(); } };
+}
+
 export function connection(url: string) {
   // BullMQ requires maxRetriesPerRequest: null for workers
   return new Redis(url, { maxRetriesPerRequest: null });

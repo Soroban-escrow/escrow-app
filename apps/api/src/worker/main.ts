@@ -19,7 +19,7 @@ import { announcePayout, githubIssueCommenter, githubNotifier, handleApplied, re
 import { syncFundingIntentComments } from '../github/intent-comments.js';
 import { dispatchWebhook } from './dispatch.js';
 import { reviewProducer, reviewWorker } from './review-queue.js';
-import { webhookWorker } from './queue.js';
+import { webhookQueueMonitor, webhookWorker } from './queue.js';
 
 loadDotEnv();
 const cfg = loadConfig();
@@ -130,11 +130,12 @@ const intentCommentTimer = setInterval(syncIntentComments, 60_000);
 
 // Cooldowns live in Redis (with a TTL), so a deploy or crash does not re-send every active alert.
 const cooldownRedis = new Redis(cfg.REDIS_URL, { maxRetriesPerRequest: null });
+const webhookQueue = webhookQueueMonitor(cfg.REDIS_URL);
 const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis), cfg.ALERT_WEBHOOK_FORMAT);
 const alertTimer = setInterval(async () => {
   try {
     const [balance, latest] = await Promise.all([relayer?.balanceXlm().catch(() => undefined), chain.server.getLatestLedger().then((l) => l.sequence).catch(() => undefined)]);
-    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, recordRelayerBalance: (xlm) => recordRelayerBalance(metricsRedis, xlm), submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, indexerLagAlertLedgers: cfg.INDEXER_LAG_ALERT_LEDGERS, lagMonitor, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
+    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, recordRelayerBalance: (xlm) => recordRelayerBalance(metricsRedis, xlm), submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, indexerLagAlertLedgers: cfg.INDEXER_LAG_ALERT_LEDGERS, lagMonitor, webhookQueue: webhookQueue.counts, webhookFailedAlert: cfg.WEBHOOK_FAILED_ALERT, webhookWaitingAlert: cfg.WEBHOOK_WAITING_ALERT, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
   } catch (e) { log('alert check failed', e instanceof Error ? e.message : String(e)); }
 }, 60_000);
 const webhookDeps = (jobLog: (msg: string, extra?: unknown) => void) => ({
@@ -187,7 +188,7 @@ for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => {
   const loopTimeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), SHUTDOWN_LOOP_TIMEOUT_MS).unref());
   void Promise.race([loopsDone, loopTimeout]).then((outcome) => {
     if (outcome === 'timeout') log('shutdown: loops did not stop in time, exiting anyway', { timeoutMs: SHUTDOWN_LOOP_TIMEOUT_MS });
-    return Promise.all([w.close(), reviewConsumer?.close(), reviews?.close()]);
+    return Promise.all([w.close(), webhookQueue.close(), reviewConsumer?.close(), reviews?.close()]);
   }).then(() => { metricsRedis.disconnect(); cooldownRedis.disconnect(); process.exit(0); });
 });
 log('worker started');
